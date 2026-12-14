@@ -1,3 +1,4 @@
+import { sanitizeUpstreamError } from "@/lib/error-sanitize";
 import { fetchWithJupiterKey } from "@/lib/jupiter-gateway";
 import { plannerBuyQuote } from "@/lib/ticket-quote";
 import { NextRequest, NextResponse } from "next/server";
@@ -43,7 +44,6 @@ import {
   formatPreTradeVerdictHeadline,
   KNOWN_MINT_DECIMALS,
   normalizeJupiterPriceImpactPct,
-  parseCoinGeckoAuthorityFlag,
   SOL_MINT,
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
@@ -71,9 +71,12 @@ const NO_STORE_HEADERS = {
 } as const;
 
 const ProtocolSimulateRouteRequestSchema = ProtocolSimulateRequestSchema.extend({
-  amountUsd: z.coerce.number().finite().min(0.000001).max(10_000_000).optional().default(1000),
+  amountUsd: z.coerce.number().finite().min(0).max(10_000_000).optional().default(1000),
   actionKind: z.string().optional(),
   inputAmountUi: z.number().finite().positive().max(1_000_000_000).optional(),
+  collateralAmountUi: z.number().finite().positive().max(1_000_000_000).optional(),
+  borrowAmountUsd: z.number().finite().positive().max(100_000_000).optional(),
+  borrowOnly: z.boolean().optional(),
   collateralAmountUsd: z
     .union([
       z.coerce.number().finite().positive().max(100_000_000),
@@ -82,11 +85,11 @@ const ProtocolSimulateRouteRequestSchema = ProtocolSimulateRequestSchema.extend(
     ])
     .transform((value) => (typeof value === "number" ? value : undefined))
     .optional(),
-}).refine(p => p.amountUsd >= 1 || (
-  p.protocol === "kamino" && p.actionKind === "kamino-repay" && !p.userPublicKey &&
+}).refine(p => (p.protocol === "solana-audit" && p.amountUsd >= 0) || p.amountUsd >= 1 || (
+  p.amountUsd > 0 && p.protocol === "kamino" && p.actionKind === "kamino-repay" && !p.userPublicKey &&
   p.inputMint === USDC_MINT && (p.inputAmountUi === undefined || p.inputAmountUi === p.amountUsd) &&
   exactAmountUi(uiAmountToRawString(p.amountUsd, 6), 6) === p.amountUsd
-), "Sub-dollar simulations require an exact public dry-run USDC repayment");
+), "Sub-dollar simulations require an audit or an exact public dry-run USDC repayment");
 
 const CORE_IMMUTABLE_DECIMALS: Readonly<Record<string, number>> = {
   [USDC_MINT]: 6,
@@ -167,39 +170,7 @@ interface JupiterMainnetSimResult {
 }
 
 function sanitizeRpcErrorMessage(raw: unknown, fallback: string): string {
-  const msg =
-    raw instanceof Error
-      ? raw.message
-      : typeof raw === "string"
-        ? raw
-        : "";
-  if (!msg) return fallback;
-  const firstLine = msg.split(/\r?\n/)[0]?.trim() ?? "";
-  if (!firstLine) return fallback;
-  if (
-    /this operation was aborted|the operation was aborted|aborterror|timeout(?:error)?|timed?\s*out/i.test(
-      firstLine
-    )
-  ) {
-    return "Solana RPC request timed out";
-  }
-  const scrubbed = firstLine
-    .replace(/https?:\/\/[^\s"'<>]+/gi, (match) => {
-      try {
-        return new URL(match).hostname;
-      } catch {
-        return "[rpc-endpoint]";
-      }
-    })
-    .replace(/wss?:\/\/[^\s"'<>]+/gi, "[ws-endpoint]")
-    .replace(
-      /(api[-_]?key|token|secret|auth|password)\s*[=:]\s*[^\s&;,]+/gi,
-      "$1=[redacted]"
-    )
-    .replace(/\bat\s+\S+\s+\([^)]+\)/g, "")
-    .trim();
-  if (!scrubbed) return fallback;
-  return scrubbed.length > 200 ? `${scrubbed.slice(0, 197)}...` : scrubbed;
+  return sanitizeUpstreamError(raw, fallback, "Solana RPC request timed out");
 }
 
 async function fetchWithTimeout(
@@ -770,48 +741,13 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const { inputAmountUi } = parsed.data;
-  const rawActionKind =
-    typeof rawBody === "object" &&
-    rawBody !== null &&
-    "actionKind" in rawBody &&
-    typeof (rawBody as Record<string, unknown>).actionKind === "string"
-      ? ((rawBody as Record<string, unknown>).actionKind as string).trim()
-      : "";
-  const rawCollateralAmountUi =
-    typeof rawBody === "object" &&
-    rawBody !== null &&
-    "collateralAmountUi" in rawBody
-      ? Number((rawBody as Record<string, unknown>).collateralAmountUi)
-      : NaN;
-  const collateralAmountUi =
-    Number.isFinite(rawCollateralAmountUi) &&
-    rawCollateralAmountUi >= 0 &&
-    rawCollateralAmountUi <= 1_000_000_000
-      ? rawCollateralAmountUi
-      : undefined;
-  const borrowOnly =
-    typeof rawBody === "object" &&
-    rawBody !== null &&
-    "borrowOnly" in rawBody &&
-    (rawBody as Record<string, unknown>).borrowOnly === true
-      ? true
-      : undefined;
-  const rawBorrowAmountUsd =
-    typeof rawBody === "object" &&
-    rawBody !== null &&
-    "borrowAmountUsd" in rawBody
-      ? Number((rawBody as Record<string, unknown>).borrowAmountUsd)
-      : NaN;
-  const borrowAmountUsd =
-    Number.isFinite(rawBorrowAmountUsd) &&
-    rawBorrowAmountUsd > 0 &&
-    rawBorrowAmountUsd <= 10_000_000
-      ? rawBorrowAmountUsd
-      : undefined;
-
   const data = parsed.data;
+  const rawActionKind = data.actionKind?.trim() ?? "";
   const {
+    inputAmountUi,
+    collateralAmountUi,
+    borrowOnly,
+    borrowAmountUsd,
     protocol,
     amountUsd,
     rangePct,
@@ -850,6 +786,46 @@ export async function POST(request: NextRequest) {
         : "public-dry-run";
   const simulatedSigner = userPublicKey ?? PUBLIC_DRY_RUN_SIGNER;
 
+  function failureResponse(status: 200 | 502, warning: string | null, rpcEndpointLabel = "solana-rpc") {
+    const isAudit = protocol === "solana-audit";
+    const failure: ProtocolSimulateResponse = {
+      ok: false,
+      protocol,
+      protocolLabel,
+      slot: null,
+      unitsConsumed: null,
+      priceImpactPct: null,
+      outAmountUi: null,
+      outSymbol,
+      routeLabels: [],
+      programsInvoked: [],
+      logs: [],
+      verifiedProgramId: isAudit || protocol === "reserve" ? null : PROTOCOL_PROGRAM_IDS[protocol].programId,
+      verifiedProgramName: isAudit ? null : protocolLabel,
+      ...(isAudit ? { verifiedAccounts: [], verificationScope: "onchain-audit" as const } : {}),
+      summaryVi: isAudit
+        ? "Không thể xác minh mint trên chuỗi. Hãy thử kiểm tra lại."
+        : `Mô phỏng ${protocolLabel} thất bại trên RPC.`,
+      summaryEn: isAudit
+        ? "On-chain mint verification failed. Retry the audit."
+        : `${protocolLabel} RPC simulation failed.`,
+      warningVi: warning,
+      warningEn: warning,
+      deepLinkUrl: deepLink.url,
+      deepLinkLabel: deepLink.label,
+      solscanUrl: isAudit
+        ? `https://solscan.io/token/${encodeURIComponent(outputMint)}`
+        : `https://solscan.io/account/${encodeURIComponent(simulatedSigner)}`,
+      latencyMs: Math.max(1, Date.now() - startedAt),
+      simulationMode,
+      simulatedSigner,
+      rpcEndpointLabel,
+      auditVerdict: null,
+      lpDepositSplit: null,
+    };
+    return NextResponse.json(failure, { status, headers: NO_STORE_HEADERS });
+  }
+
   try {
     // 1. SOLANA RPC PRE-TRADE AUDIT
     if (protocol === "solana-audit") {
@@ -858,8 +834,11 @@ export async function POST(request: NextRequest) {
         fetchTokenSafetyAndTrades(outputMint, poolAddress || "", outSymbol),
         fetchPoolLiveMeta(poolAddress),
       ]);
+      if (onChain?.ok !== true) {
+        return failureResponse(200, null, onChain?.rpcHost || "solana-rpc");
+      }
       const jupRes =
-        outputMint !== USDC_MINT
+        amountUsd > 0 && outputMint !== USDC_MINT
           ? await fetchJupiterLiveQuote({
               outputMint,
               amountUsd,
@@ -868,12 +847,8 @@ export async function POST(request: NextRequest) {
             }).catch(() => null)
           : null;
 
-      const mintAuthorityActive = onChain.ok
-        ? Boolean(onChain.mintAuthority)
-        : parseCoinGeckoAuthorityFlag(cgSafety.mintAuthority);
-      const freezeAuthorityActive = onChain.ok
-        ? Boolean(onChain.freezeAuthority)
-        : parseCoinGeckoAuthorityFlag(cgSafety.freezeAuthority);
+      const mintAuthorityActive = Boolean(onChain.mintAuthority);
+      const freezeAuthorityActive = Boolean(onChain.freezeAuthority);
       const isToken2022 = onChain.tokenProgram === "token-2022";
       const hasPermanentDelegate = Boolean(
         onChain.extensions.permanentDelegate ?? onChain.permanentDelegate
@@ -1278,40 +1253,6 @@ export async function POST(request: NextRequest) {
       err,
       "Protocol simulation request failed"
     );
-    const failurePayload: ProtocolSimulateResponse = {
-      ok: false,
-      protocol,
-      protocolLabel,
-      slot: null,
-      unitsConsumed: null,
-      priceImpactPct: null,
-      outAmountUi: null,
-      outSymbol,
-      routeLabels: [],
-      programsInvoked: [],
-      logs: [],
-      verifiedProgramId:
-        protocol === "solana-audit" || protocol === "reserve"
-          ? null
-          : PROTOCOL_PROGRAM_IDS[protocol].programId,
-      verifiedProgramName: protocolLabel,
-      summaryVi: `Mô phỏng ${protocolLabel} thất bại trên RPC.`,
-      summaryEn: `${protocolLabel} RPC simulation failed.`,
-      warningVi: errMsg,
-      warningEn: errMsg,
-      deepLinkUrl: deepLink.url,
-      deepLinkLabel: deepLink.label,
-      solscanUrl: `https://solscan.io/account/${encodeURIComponent(simulatedSigner)}`,
-      latencyMs: Math.max(1, Date.now() - startedAt),
-      simulationMode,
-      simulatedSigner,
-      rpcEndpointLabel: "solana-rpc",
-      auditVerdict: null,
-      lpDepositSplit: null,
-    };
-    return NextResponse.json(failurePayload, {
-      status: 502,
-      headers: NO_STORE_HEADERS,
-    });
+    return failureResponse(502, errMsg);
   }
 }

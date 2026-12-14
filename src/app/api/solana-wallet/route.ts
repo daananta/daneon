@@ -1,3 +1,4 @@
+import { sanitizeUpstreamError } from "@/lib/error-sanitize";
 import { createHash } from "crypto";
 import { PublicKey } from "@solana/web3.js";
 import { NextRequest, NextResponse } from "next/server";
@@ -155,10 +156,7 @@ export async function GET(request: NextRequest) {
   } catch (err) {
     return NextResponse.json(
       {
-        error:
-          err instanceof Error
-            ? err.message
-            : "Failed to fetch Solana wallet portfolio",
+        error: sanitizeUpstreamError(err, "Failed to fetch Solana wallet portfolio"),
       },
       { status: 502, headers: NO_STORE_HEADERS }
     );

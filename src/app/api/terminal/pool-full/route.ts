@@ -1,3 +1,4 @@
+import { sanitizeUpstreamError } from "@/lib/error-sanitize";
 import { includedById, solanaPoolIdentity } from "@/lib/market-risk/pool-identity";
 import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
 import { measurement } from "@/lib/market-risk/pool-metrics";
@@ -29,6 +30,7 @@ interface PoolFullPayload {
 const poolFullCache = new Map<string, CacheEntry<PoolFullPayload> & { fetchedAt: string }>();
 const coinDetailCache = new Map<string, CacheEntry<RawCoinGeckoCoin>>();
 
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 const POOL_FULL_TTL_MS = 30_000;
 const MAX_STALE_MS = 5 * 60_000;
 const COIN_DETAIL_TTL_MS = 60_000;
@@ -348,7 +350,7 @@ export async function GET(request: NextRequest) {
       {
         status: 429,
         headers: {
-          "Cache-Control": "no-store",
+          ...NO_STORE_HEADERS,
           "Retry-After": String(rl.retryAfterSec),
           "X-RateLimit-Remaining": "0",
         },
@@ -360,7 +362,7 @@ export async function GET(request: NextRequest) {
   if (!pool || !isValidSolanaPubkey(pool)) {
     return NextResponse.json(
       { error: "pool query parameter must be a valid Solana address" },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -392,16 +394,16 @@ export async function GET(request: NextRequest) {
     if (!attr?.address || attr.address !== pool) {
       return NextResponse.json(
         { error: "Pool not found on Solana" },
-        { status: 404 }
+        { status: 404, headers: NO_STORE_HEADERS }
       );
     }
 
     const priceUsd = measurement(attr.base_token_price_usd);
     const quotePriceUsd = measurement(attr.quote_token_price_usd);
-    if (priceUsd == null || priceUsd <= 0) return NextResponse.json({ error: "Missing base price" }, { status: 502 });
+    if (priceUsd == null || priceUsd <= 0) return NextResponse.json({ error: "Missing base price" }, { status: 502, headers: NO_STORE_HEADERS });
     const includedMap = includedById(raw.included);
     const pair = raw.data && solanaPoolIdentity(raw.data, includedMap);
-    if (!pair) return NextResponse.json({ error: "Pool identity conflict or missing mint" }, { status: 502 });
+    if (!pair) return NextResponse.json({ error: "Pool identity conflict or missing mint" }, { status: 502, headers: NO_STORE_HEADERS });
 
     const baseRelId = raw.data?.relationships?.base_token?.data?.id || "";
     const quoteRelId = raw.data?.relationships?.quote_token?.data?.id || "";
@@ -437,11 +439,11 @@ export async function GET(request: NextRequest) {
         : undefined;
 
     if (tokenInfoAttr?.address && tokenInfoAttr.address !== baseMint) {
-      return NextResponse.json({ error: "Token metadata mint mismatch" }, { status: 502 });
+      return NextResponse.json({ error: "Token metadata mint mismatch" }, { status: 502, headers: NO_STORE_HEADERS });
     }
     const normalizeId = (id?: string | null) => baseMint === SOL_MINT && id === "wrapped-solana" ? "solana" : id;
     if (initialCoinId && tokenInfoAttr?.coingecko_coin_id && normalizeId(initialCoinId) !== normalizeId(tokenInfoAttr.coingecko_coin_id)) {
-      return NextResponse.json({ error: "Conflicting token metadata" }, { status: 502 });
+      return NextResponse.json({ error: "Conflicting token metadata" }, { status: 502, headers: NO_STORE_HEADERS });
     }
     const resolvedCoinId =
       initialCoinId || toNonEmptyStr(tokenInfoAttr?.coingecko_coin_id);
@@ -455,7 +457,7 @@ export async function GET(request: NextRequest) {
 
     if (cgCoin?.id && resolvedCoinId && normalizeId(cgCoin.id) !== normalizeId(resolvedCoinId)) cgCoin = null;
     if (baseMint !== SOL_MINT && (resolvedCoinId === "wrapped-solana" || resolvedCoinId === "solana")) {
-      return NextResponse.json({ error: "Token identifier conflicts with SOL mint" }, { status: 502 });
+      return NextResponse.json({ error: "Token identifier conflicts with SOL mint" }, { status: 502, headers: NO_STORE_HEADERS });
     }
     const isWrappedSol = baseMint === SOL_MINT;
     const displayCoinId = isWrappedSol ? "solana" : resolvedCoinId;
@@ -646,15 +648,14 @@ export async function GET(request: NextRequest) {
           fetchedAt: cached.fetchedAt,
           stale: true,
         },
-        { headers: { "Cache-Control": "no-store" } }
+        { headers: NO_STORE_HEADERS }
       );
     }
     return NextResponse.json(
       {
-        error:
-          err instanceof Error ? err.message : "Failed to fetch pool details",
+        error: sanitizeUpstreamError(err, "Failed to fetch pool details"),
       },
-      { status: 502 }
+      { status: 502, headers: NO_STORE_HEADERS }
     );
   }
 }

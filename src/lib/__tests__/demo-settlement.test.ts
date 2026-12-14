@@ -740,7 +740,7 @@ describe("all Demo writers share one snapshot", () => {
     beforeStore.hydrateFromStorage();
     const failed = useWorkbenchStore.getState();
     expect(failed.paperWallet).toMatchObject({ readOnly: true, usdcBalance: 0 });
-    expect(failed.hydrated).toBe(false);
+    expect(failed.hydrated).toBe(true);
     const { setItem, data } = workspace();
     const saved = data.get(PAPER_WALLET_STORAGE_KEY);
     expect(await failed.resetPaperWalletState(failed.paperWallet)).toBe(false);

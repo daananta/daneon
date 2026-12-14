@@ -1,6 +1,7 @@
 const PRO_BASE = "https://pro-api.coingecko.com/api/v3/";
 const RECHECK_MS = 5 * 60_000;
 const RETRY_MS = 60_000;
+const RECOVERY_MS = 15 * 60_000;
 const REST_COST = 10; // Integer tenths of a credit. A WebSocket response costs one tenth.
 const RESERVE_PERCENT = 30;
 
@@ -20,7 +21,7 @@ function nonnegative(n: unknown): n is number {
 }
 
 // The account totals cover ALL keys. Per-key limits, when present, can only reduce capacity.
-export function spendableCredits(raw: unknown): number {
+function usageSnapshot(raw: unknown) {
   const usage = raw as Record<string, unknown> | null;
   const limit = usage?.monthly_call_credit;
   const left = usage?.current_remaining_monthly_calls;
@@ -39,7 +40,11 @@ export function spendableCredits(raw: unknown): number {
     if (!nonnegative(keyLimit) || !nonnegative(keyUsed)) throw new Error("Invalid key usage");
     available = Math.min(available, keyLimit - keyUsed);
   }
-  return Math.max(0, Math.floor(available));
+  return { limit, used, credits: Math.max(0, Math.floor(available)) };
+}
+
+export function spendableCredits(raw: unknown): number {
+  return usageSnapshot(raw).credits;
 }
 
 function dailyLimit() {
@@ -51,6 +56,8 @@ function dailyLimit() {
 export class CoinGeckoBudget {
   private nextRead = 0;
   private month = "";
+  private lastObservedUsed: number | null = null;
+  private lastObservedLimit: number | null = null;
   private balance = Infinity;
   private spentSinceRead = 0;
   private verified = false;
@@ -62,26 +69,33 @@ export class CoinGeckoBudget {
 
   private async refresh(month: string) {
     try {
-      const allowance = spendableCredits(await this.usage()) * REST_COST;
-      // Late usage reports must never refund locally reserved calls in the same month.
-      const carried = this.month === month ? this.balance : Infinity;
+      const { used, limit, credits } = usageSnapshot(await this.usage());
+      const allowance = credits * REST_COST;
+      // Billing anniversaries need not fall on the first of a calendar month.
+      // Otherwise a lagging report must not refund a locally reserved burst.
+      const reset = this.month !== month ||
+        (this.lastObservedUsed !== null && used < this.lastObservedUsed) ||
+        (this.lastObservedLimit !== null && limit > this.lastObservedLimit);
+      const carried = reset ? Infinity : this.balance;
       this.balance = Math.max(0, Math.min(carried, allowance) - REST_COST);
       this.month = month;
+      this.lastObservedUsed = used;
+      this.lastObservedLimit = limit;
       this.spentSinceRead = 0;
       this.verified = true;
-      this.nextRead = Date.now() + RECHECK_MS;
+      this.nextRead = Date.now() + (this.balance < REST_COST ? RECOVERY_MS : RECHECK_MS);
     } catch {
       // No verified allowance means public data only. Count the probe even on a timeout.
       this.balance = Math.max(0, this.balance - REST_COST);
       this.verified = false;
-      this.nextRead = Date.now() + RETRY_MS;
+      this.nextRead = Date.now() + (this.balance < REST_COST ? RECOVERY_MS : RETRY_MS);
     }
   }
 
   private async ready() {
     const now = Date.now();
     const month = new Date(now).toISOString().slice(0, 7);
-    if (this.month === month && this.balance < REST_COST) return false;
+    if (this.month === month && this.balance < REST_COST && now < this.nextRead) return false;
     if (!this.verified && now < this.nextRead) return false;
     if (now >= this.nextRead || month !== this.month || this.spentSinceRead >= 250 * REST_COST) {
       this.pending ??= this.refresh(month).finally(() => { this.pending = undefined; });
@@ -90,11 +104,17 @@ export class CoinGeckoBudget {
     return this.verified && this.month === month && this.balance >= REST_COST;
   }
 
+  private debit(cost: number) {
+    const previous = this.balance;
+    this.balance -= cost;
+    this.spentSinceRead += cost;
+    if (previous >= REST_COST && this.balance < REST_COST) this.nextRead = Date.now() + RECOVERY_MS;
+  }
+
   async reserveRequest() {
     // Recheck and debit synchronously after the shared probe, before issuing any network I/O.
     if (!await this.ready() || this.balance < REST_COST) return false;
-    this.balance -= REST_COST;
-    this.spentSinceRead += REST_COST;
+    this.debit(REST_COST);
     return true;
   }
 
@@ -115,8 +135,7 @@ export class CoinGeckoBudget {
   recordFrame() {
     if (!this.hasDailyCapacity()) return false;
     this.frames += 1;
-    this.balance -= 1;
-    this.spentSinceRead += 1;
+    this.debit(1);
     return this.verified && this.balance >= REST_COST && this.hasDailyCapacity();
   }
 }

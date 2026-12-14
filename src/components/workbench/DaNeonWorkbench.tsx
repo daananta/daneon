@@ -45,6 +45,7 @@ import {
   type ParsedSlashCommand,
 } from "@/lib/commands";
 import { buildExecutionFlowFromGenUi } from "@/lib/execution-flow";
+import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import { usePendingSwaps } from "./usePendingSwaps";
 import {
   DOCK_LAYOUT_STORAGE_KEY,
@@ -510,42 +511,41 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
   // Restore persisted Watch-Only wallet (e.g. toly.sol) silently across reloads
   const restoredWatchWalletRef = useRef(false);
   useEffect(() => {
-    if (!hydrated || restoredWatchWalletRef.current) return;
-    restoredWatchWalletRef.current = true;
+    if (!hydrated || wallet || restoredWatchWalletRef.current) return;
     try {
       const raw = window.localStorage.getItem(WATCH_WALLET_STORAGE_KEY);
       if (!raw) return;
       const saved = JSON.parse(raw) as { address?: string; walletName?: string };
       const cleanAddr = typeof saved?.address === "string" ? saved.address.trim() : "";
-      if (cleanAddr.length < 32) return;
+      if (!isValidSolanaPubkey(cleanAddr)) return;
       const label =
         typeof saved?.walletName === "string" && saved.walletName.trim()
           ? saved.walletName.trim()
           : "Watch Address";
-      void fetch(`/api/solana-wallet?address=${encodeURIComponent(cleanAddr)}`)
+      const controller = new AbortController();
+      void fetch(`/api/solana-wallet?address=${encodeURIComponent(cleanAddr)}`, { signal: controller.signal })
         .then((res) => (res.ok ? res.json() : null))
         .then((portfolio) => {
-          if (portfolio && typeof portfolio.totalValueUsd === "number") {
-            setWallet((prev) =>
-              prev
-                ? prev
-                : {
-                    address: cleanAddr,
-                    mode: "watch",
-                    walletName: label,
-                    provider: null,
-                    portfolio,
-                  }
-            );
-          }
+          if (controller.signal.aborted || restoredWatchWalletRef.current ||
+              portfolio?.address !== cleanAddr || !Number.isFinite(portfolio.totalValueUsd) ||
+              window.localStorage.getItem(WATCH_WALLET_STORAGE_KEY) !== raw) return;
+          restoredWatchWalletRef.current = true;
+          setWallet((prev) => prev ?? {
+            address: cleanAddr,
+            mode: "watch",
+            walletName: label,
+            provider: null,
+            portfolio,
+          });
         })
         .catch(() => {
           // Non-fatal
         });
+      return () => controller.abort();
     } catch {
       // Ignore storage read errors
     }
-  }, [hydrated]);
+  }, [hydrated, wallet]);
 
   const isPortfolioActive = useMemo(() => {
     if (!selectedNodeId) return false;
@@ -2136,6 +2136,7 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
             open={walletOpen}
             onOpenChange={setWalletOpen}
             onWalletChange={(next) => {
+              restoredWatchWalletRef.current = true;
               setWallet(next);
               try {
                 if (next?.mode === "watch" && next.address) {
@@ -2402,7 +2403,10 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
         </div>
         <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-zinc-500">
           {showReplay && <button type="button" data-testid="reopen-replay" aria-haspopup="dialog"
-            onClick={() => replayDialog.current?.showModal()}
+            onClick={() => {
+              const dlg = replayDialog.current;
+              if (dlg && !dlg.open) dlg.showModal();
+            }}
             className="px-1 font-sans text-accent hover:underline">
             {t("Xem lại", "Exit replay")}
           </button>}

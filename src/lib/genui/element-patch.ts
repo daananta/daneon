@@ -250,7 +250,7 @@ export function getQuickCommentSuggestions(
     case "chart":
       return isVi ? ["Mở rộng trục X đến ±60%"] : ["Expand X axis to ±60%"];
     case "input":
-      return isVi ? ["Đổi bước nhảy thành 1", "Rút gọn nhãn"] : ["Set step to 1", "Shorten label"];
+      return isVi ? ["Đổi tên thành Vốn đầu tư", "Rút gọn nhãn"] : ["Rename to Capital", "Shorten label"];
     case "execution-step":
       return [];
     default:
@@ -483,19 +483,31 @@ function finalizeLocalPatch(
   const normalized = candidateSpec;
   const source = normalized.strategySource;
   if (source) {
-    const changedInputs = normalized.inputs.filter((i, n) => i.label !== originalSpec.inputs[n]?.label);
-    const changedRows = normalized.widgets.filter((w, n) => {
-      const before = originalSpec.widgets[n];
-      return w.type === "scenario-table" && before?.type === w.type &&
-        JSON.stringify(w.rowValues) !== JSON.stringify(before.rowValues);
-    });
-    for (const input of changedInputs) source.inputLabels = { ...source.inputLabels, [input.key]: input.label };
-    for (const w of changedRows) {
-      if (w.type === "scenario-table") source.scenarioRows = { ...source.scenarioRows, [w.rowVar]: w.rowValues };
+    let changed = false;
+    for (const [idx, input] of normalized.inputs.entries()) {
+      if (input.label === originalSpec.inputs[idx]?.label) continue;
+      source.inputLabels = { ...source.inputLabels, [input.key]: input.label };
+      changed = true;
     }
-    // A legacy visual customization without a typed representation must not be
-    // silently discarded on the next locale change or strategy recompile.
-    if (!changedInputs.length && !changedRows.length) delete normalized.strategySource;
+    for (const [idx, w] of normalized.widgets.entries()) {
+      const before = originalSpec.widgets[idx];
+      if (w.type === "scenario-table" && before?.type === w.type &&
+          JSON.stringify(w.rowValues) !== JSON.stringify(before.rowValues)) {
+        source.scenarioRows = { ...source.scenarioRows, [w.rowVar]: w.rowValues };
+        changed = true;
+      }
+      if ("title" in w && typeof w.title === "string" && "title" in before && w.title !== before.title) {
+        source.widgetTitles = { ...source.widgetTitles, [String(idx)]: w.title };
+        changed = true;
+      }
+      if (w.type === "chart" && before?.type === w.type && w.xMin !== undefined && w.xMax !== undefined &&
+          (w.xMin !== before.xMin || w.xMax !== before.xMax ||
+           w.xMinFormula !== before.xMinFormula || w.xMaxFormula !== before.xMaxFormula)) {
+        source.chartRange = { ...source.chartRange, [String(idx)]: { xMin: w.xMin, xMax: w.xMax } };
+        changed = true;
+      }
+    }
+    if (!changed) return { applied: false };
   }
   if (!GenUiAppSpecSchema.safeParse(normalized).success) return { applied: false };
 
@@ -530,8 +542,8 @@ function finalizeLocalPatch(
 
 /**
  * Deterministic 0ms / 0-LLM-token patcher for safe, unambiguous element edits
- * (adding/removing shock rows, adjusting slider bounds/step, renaming labels,
- * expanding chart X bounds, switching LP DEX protocol). Any request that needs
+ * (shock rows, input labels, widget titles, chart X bounds, typed LP DEX switch).
+ * Only legacy specs support direct slider and structural edits. Any request that needs
  * new formulas, columns, series, or analytical reasoning returns `{ applied: false }`
  * so the caller escalates cleanly to surgical LLM `update_genui`.
  */
@@ -548,7 +560,9 @@ export function tryApplyLocalGenUiPatch(
     return { applied: false };
   }
 
-  const clone: GenUiAppSpec = JSON.parse(JSON.stringify(spec)) as GenUiAppSpec;
+  const isV2 = Boolean(spec.strategySource);
+  if (isV2 && target.kind === "kpi-item") return { applied: false };
+  const clone = cloneGenUiSpec(spec);
   const renameTo = extractRenameTarget(comment);
 
   // 1. Scenario Table local patches (add/remove rows, remove column, rename title)
@@ -667,7 +681,7 @@ export function tryApplyLocalGenUiPatch(
     const isRemoveCol =
       /(?:xóa|bỏ|ẩn|\bremove\b|\bdelete\b|\bhide\b)/i.test(comment) &&
       /(?:cột|\bcolumn\b|\bcol\b)/i.test(comment);
-    if (isRemoveCol && w.columns.length > 1) {
+    if (!isV2 && isRemoveCol && w.columns.length > 1) {
       const lowerComment = comment.toLowerCase();
       const idx = w.columns.findIndex((c) => {
         const lbl = c.label.toLowerCase().trim();
@@ -703,6 +717,7 @@ export function tryApplyLocalGenUiPatch(
       );
     }
 
+    if (isV2) return { applied: false };
     const capital = inp.key === "capitalUsd" || inp.key === "capitalQty";
     if (capital && inp.max > 500_000_000 && /double|gấp|x2/i.test(comment)) return { applied: false };
     if (!capital && /(?:gấp|double|x2|nhân|tối\s*(?:đa|thiểu)|trần|sàn|\bmax\b|\bmin\b)/i.test(comment)) return { applied: false };
@@ -868,6 +883,7 @@ export function tryApplyLocalGenUiPatch(
     if (!step) return { applied: false };
 
     if (renameTo) {
+      if (isV2) return { applied: false };
       step.title = renameTo;
       return finalizeLocalPatch(
         spec,
@@ -891,6 +907,7 @@ export function tryApplyLocalGenUiPatch(
     const rebuilt = compileStrategyIR(ir, reconstructEvidenceFromSpec(spec), { targetLocale: isVi ? "vi" : "en" });
     if (!rebuilt.spec.mathAudit?.verified) return { applied: false };
     const nextSpec = preservePresentation(rebuilt.spec, spec);
+    if (spec.specId) nextSpec.specId = spec.specId;
     return { applied: true, nextSpec, summary: isVi
       ? "Đã đổi mô phỏng LP sang " + dex + ". APR là giả định."
       : "Changed the modeled LP to " + dex + ". APR is an assumption." };
@@ -908,7 +925,7 @@ export function tryApplyLocalGenUiPatch(
         isVi ? `Đã đổi tiêu đề thành "${renameTo}"` : `Renamed section to "${renameTo}"`
       );
     }
-    if (w && w.type === "gauge") {
+    if (!isV2 && w && w.type === "gauge") {
       w.label = renameTo;
       return finalizeLocalPatch(
         spec,

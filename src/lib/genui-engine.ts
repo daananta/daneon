@@ -697,6 +697,11 @@ export const GenUiStrategySourceSchema = z.object({
   executionBinding: z.string().max(100_000).optional(),
   inputLabels: z.record(z.string().max(64), z.string().min(1).max(64)).optional(),
   scenarioRows: z.record(z.string().max(64), z.array(z.number().finite().min(-95).max(500)).max(16)).optional(),
+  widgetTitles: z.record(z.string().regex(/^\d+$/), z.string().min(1).max(120)).optional(),
+  chartRange: z.record(z.string().regex(/^\d+$/), z.object({
+    xMin: z.number().finite(),
+    xMax: z.number().finite(),
+  })).optional(),
   compiledLocale: z.enum(["vi", "en"]),
   ir: z.record(z.string(), z.unknown()),
   market: z.object({

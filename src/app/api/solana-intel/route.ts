@@ -36,18 +36,18 @@ export async function GET(request: NextRequest) {
   if (!mint || !isValidSolanaPubkey(mint)) {
     return NextResponse.json(
       { error: "mint query parameter must be a valid Solana address" },
-      { status: 400 }
+      { status: 400, headers: { "Cache-Control": "no-store" } }
     );
   }
   if (pool && !isValidSolanaPubkey(pool)) {
     return NextResponse.json(
       { error: "pool query parameter must be a valid Solana address" },
-      { status: 400 }
+      { status: 400, headers: { "Cache-Control": "no-store" } }
     );
   }
 
   const [coingecko, onChain] = await Promise.all([
-    fetchTokenSafetyAndTrades(mint, pool, symbol),
+    fetchTokenSafetyAndTrades(mint, pool, ""),
     fetchSolanaMintOnChainIntel(mint),
   ]);
 
@@ -57,7 +57,7 @@ export async function GET(request: NextRequest) {
   );
 
   return NextResponse.json({
-    coingecko,
+    coingecko: { ...coingecko, symbol: coingecko.symbol || symbol },
     onChain,
     riskScore,
     verdict,

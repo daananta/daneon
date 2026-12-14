@@ -164,6 +164,8 @@ export function AccountModePopover({
   const realTabRef = useRef<HTMLButtonElement | null>(null);
   const lastExternalSeqRef = useRef(0);
   const lastRefreshSeqRef = useRef(walletRefreshSeq);
+  const portfolioAbortRef = useRef<AbortController | null>(null);
+  const portfolioSeqRef = useRef(0);
 
   const idPrefix = useId();
   const watchInputId = `${idPrefix}-watch-address`;
@@ -300,6 +302,18 @@ export function AccountModePopover({
     };
   }, [open, onOpenChange]);
 
+  // Provider prompts and response parsing can finish after a newer wallet selection.
+  const invalidatePortfolio = useCallback(() => {
+    const seq = ++portfolioSeqRef.current;
+    portfolioAbortRef.current?.abort();
+    portfolioAbortRef.current = null;
+    return seq;
+  }, []);
+
+  useEffect(() => () => {
+    invalidatePortfolio();
+  }, [invalidatePortfolio]);
+
   const fetchWalletPortfolio = useCallback(
     async (
       address: string,
@@ -309,6 +323,7 @@ export function AccountModePopover({
         provider: SolanaInjectedProvider | null;
       }
     ) => {
+      const seq = invalidatePortfolio();
       const clean = address.trim();
       const isSolDomain = isValidSolDomain(clean);
       if (!isValidSolanaPubkey(clean) && !isSolDomain) {
@@ -316,18 +331,26 @@ export function AccountModePopover({
           locale === "vi"
             ? "Địa chỉ ví Solana (base58) hoặc tên miền .sol không hợp lệ."
             : "Invalid Solana base58 public key or .sol domain.";
+        setLoading(false);
         setErrorMsg(msg);
         toast.error(msg);
         return;
       }
 
+      const controller = new AbortController();
+      portfolioAbortRef.current = controller;
+      const { signal } = controller;
+      const isCurrent = () => seq === portfolioSeqRef.current && !signal.aborted;
       setLoading(true);
       setErrorMsg(null);
       try {
         const res = await fetch(
-          `/api/solana-wallet?address=${encodeURIComponent(clean)}`
+          `/api/solana-wallet?address=${encodeURIComponent(clean)}`,
+          { signal }
         );
+        if (!isCurrent()) return;
         const data = await res.json();
+        if (!isCurrent()) return;
         if (!res.ok) {
           throw new Error(
             typeof data?.error === "string"
@@ -358,6 +381,7 @@ export function AccountModePopover({
             : `Loaded wallet ${isSolDomain ? clean.toLowerCase() : shortenSolanaAddress(resolvedAddress)} (${pricedSubtotal(portfolio)})`
         );
       } catch (err) {
+        if (!isCurrent()) return;
         const msg =
           err instanceof Error
             ? err.message
@@ -367,10 +391,13 @@ export function AccountModePopover({
         setErrorMsg(msg);
         toast.error(msg);
       } finally {
-        setLoading(false);
+        if (isCurrent()) {
+          portfolioAbortRef.current = null;
+          setLoading(false);
+        }
       }
     },
-    [locale, onWalletChange, setTradingMode]
+    [invalidatePortfolio, locale, onWalletChange, setTradingMode]
   );
 
   // Allow clicking any Top-3 Whale address on a panel to open & inspect that wallet live
@@ -379,11 +406,11 @@ export function AccountModePopover({
     if (externalInspectAddress.seq === lastExternalSeqRef.current) return;
     const addr = externalInspectAddress.address.trim();
     if (!addr) return;
-    lastExternalSeqRef.current = externalInspectAddress.seq;
 
     let cancelled = false;
     void Promise.resolve().then(() => {
       if (cancelled) return;
+      lastExternalSeqRef.current = externalInspectAddress.seq;
       setTradingMode("real");
       onOpenChange(true);
       setAddressInput(addr);
@@ -416,6 +443,7 @@ export function AccountModePopover({
     if (walletRefreshSeq === lastRefreshSeqRef.current) return;
     lastRefreshSeqRef.current = walletRefreshSeq;
     if (!address) return;
+    const seq = portfolioSeqRef.current;
     const controller = new AbortController();
     const minSlot = useWorkbenchStore.getState().liveTrades.reduce((max, tr) =>
       tr.walletAddress === address && (tr.confirmationStatus === "confirmed" || tr.confirmationStatus === "finalized") &&
@@ -430,18 +458,20 @@ export function AccountModePopover({
           (fresh.balanceSlot ?? 0) >= minSlot ? fresh : null;
       })
       .then(fresh => {
-        if (!controller.signal.aborted) finishRefresh(address, fresh);
+        if (!controller.signal.aborted && seq === portfolioSeqRef.current) finishRefresh(address, fresh);
       }, () => {
-        if (!controller.signal.aborted) finishRefresh(address, null);
+        if (!controller.signal.aborted && seq === portfolioSeqRef.current) finishRefresh(address, null);
       });
     return () => controller.abort();
   }, [walletRefreshSeq, address]);
 
   const handleConnectBrowserWallet = async (detected: DetectedSolanaWallet) => {
+    const seq = invalidatePortfolio();
     setLoading(true);
     setErrorMsg(null);
     try {
       const res = await detected.provider.connect();
+      if (seq !== portfolioSeqRef.current) return;
       const pubkeyObj =
         (res && typeof res === "object" && "publicKey" in res
           ? res.publicKey
@@ -460,6 +490,7 @@ export function AccountModePopover({
         provider: detected.provider,
       });
     } catch (err) {
+      if (seq !== portfolioSeqRef.current) return;
       setLoading(false);
       const msg =
         err instanceof Error
@@ -473,6 +504,8 @@ export function AccountModePopover({
   };
 
   const handleDisconnect = async () => {
+    const seq = invalidatePortfolio();
+    setLoading(false);
     try {
       if (wallet?.mode === "connected" && wallet.provider?.disconnect) {
         await wallet.provider.disconnect();
@@ -480,6 +513,7 @@ export function AccountModePopover({
     } catch {
       // Ignore provider disconnect errors
     }
+    if (seq !== portfolioSeqRef.current) return;
     onWalletChange(null);
     setTradingMode("demo");
     setErrorMsg(null);

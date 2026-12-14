@@ -370,14 +370,18 @@ function ledgerActions(
     expected: PaperWalletState, update: (store: WorkbenchStoreState) => DemoSnapshot | null,
     current?: () => boolean,
   ) {
-    const saved = await savePaperWallet(expected, () => {
+    const outcome = await savePaperWallet(expected, () => {
       const store = get();
-      if (store.tradingMode !== "demo" || store.paperWallet !== expected || (current && !current())) return null;
+      if (store.tradingMode !== "demo" || store.paperWallet !== expected) return null;
       return update(store);
-    }, next => set({ ...next, paperWalletUnsaved: false }));
-    if (!saved && get().paperWallet === expected && get().tradingMode === "demo") set({ paperWalletUnsaved: true });
-    return saved;
+    }, next => set({ ...next, paperWalletUnsaved: false }), current);
+    if (outcome === "conflict" && get().paperWallet === expected && get().tradingMode === "demo") {
+      set({ paperWalletUnsaved: true });
+    }
+    return outcome === "saved";
   }
+
+  let pendingRealSave: ReturnType<typeof saveRealRunHistory> | undefined;
 
   // Edits to the same run that waited behind a close, removal or settlement
   // must be retried against the new record. Unrelated runs use the latest list.
@@ -388,16 +392,30 @@ function ledgerActions(
     const { paperWallet, strategyRuns } = get();
     const prior = ids.map(id => strategyRuns.find(r => r.id === id));
     if (prior.some(r => r && r.tradingMode !== mode)) return false;
+    const unchanged = (runs: StrategyRunRecord[]) => ids.every((id, i) => runs.find(r => r.id === id) === prior[i]);
     if (mode === "real") {
-      const updated = change(strategyRuns);
-      const saved = saveRealRunHistory(paperWallet, updated);
-      // A storage failure cannot undo a live step. Keep its local record,
-      // but never publish a failed close or deletion.
-      if (saved || keepLocalProgress) set({ strategyRuns: saved ?? updated });
-      return saved !== null;
+      // Even a synchronous v2 write now yields before publication. Rebase the
+      // next edit only after its predecessor has published to this store.
+      while (pendingRealSave) await pendingRealSave;
+      const runs = get().strategyRuns;
+      if (!unchanged(runs)) return false;
+      const isCurrent = () => get().tradingMode === "real" && get().paperWallet === paperWallet &&
+        get().strategyRuns === runs && current?.() !== false;
+      const updated = change(runs);
+      pendingRealSave = saveRealRunHistory(paperWallet, updated, isCurrent);
+      try {
+        const saved = await pendingRealSave;
+        if (!isCurrent()) return false;
+        // A storage failure cannot undo a live step. Keep its local record,
+        // but never publish a failed close or deletion.
+        if (saved || keepLocalProgress) set({ strategyRuns: saved ?? updated });
+        return saved !== null;
+      } finally {
+        pendingRealSave = undefined;
+      }
     }
     return writeDemo(paperWallet, store => {
-      if (ids.some((id, i) => store.strategyRuns.find(r => r.id === id) !== prior[i])) return null;
+      if (!unchanged(store.strategyRuns)) return null;
       return { paperWallet, strategyRuns: change(store.strategyRuns) };
     }, current);
   }
@@ -623,7 +641,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
     const storage = getStorage();
     if (!storage) {
       // A blocked storage getter is not evidence of a new $1,000 account.
-      if (typeof window !== "undefined" && !get().hydrated) set(loadDemoSnapshot(null));
+      if (typeof window === "undefined") return;
+      set({ ...loadDemoSnapshot(null), hydrated: true });
       return;
     }
 

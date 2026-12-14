@@ -142,7 +142,7 @@ export function executionIssue(spec: GenUiAppSpec | undefined, pool: SolanaPool 
   if (replayBindingIssue(spec)) return "coverage";
   if (spec.walletExecution && (!pool || pool.suspiciousFlags?.length || pool.address !== spec.swapTargetPoolAddress ||
       pool.baseMint !== spec.evaluatedSpotMint || pool.baseSymbol !== spec.evaluatedSpotSymbol)) return "identity";
-  if (!source) return;
+  if (!source) return spec.walletExecution ? undefined : "legacy";
   if (!matchesCapturedMarket(spec, pool)) return "identity";
   if (source.ir.mode === "token-audit") return tokenAuditIssue(pool, source.ir.capital, source.market, now);
 }

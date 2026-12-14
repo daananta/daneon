@@ -59,6 +59,53 @@ describe("CoinGecko monthly reserve", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it("shares one recovery probe after 15 minutes and restores a mid-month billing reset", async () => {
+    vi.useFakeTimers().setSystemTime(new Date("2026-12-12T12:00:00Z"));
+    const read = vi.fn().mockResolvedValueOnce(balance(151_002)).mockResolvedValue(balance(490_000));
+    const budget = new CoinGeckoBudget(read);
+    expect(await budget.reserveRequest()).toBe(true);
+    vi.advanceTimersByTime(15 * 60_000 - 1);
+    expect(await budget.canStream()).toBe(false);
+    expect(await budget.reserveRequest()).toBe(false);
+    expect(read).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(1);
+    expect(await Promise.all([budget.canStream(), budget.reserveRequest(), budget.reserveRequest()]))
+      .toEqual([true, true, true]);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a depleted balance on flat, lagging or failed probes and recovers on a plan upgrade", async () => {
+    vi.useFakeTimers().setSystemTime(new Date("2026-12-12T12:00:00Z"));
+    const read = vi.fn()
+      .mockResolvedValueOnce(balance(151_002))
+      .mockResolvedValueOnce(balance(151_002))
+      .mockRejectedValueOnce(new Error("usage timeout"))
+      .mockResolvedValueOnce({ ...balance(151_002), current_remaining_monthly_calls: 400_000 })
+      .mockResolvedValueOnce({ ...balance(151_002), monthly_call_credit: 600_000, current_remaining_monthly_calls: 251_002 });
+    const budget = new CoinGeckoBudget(read);
+    expect(await budget.canStream()).toBe(true);
+    expect(budget.recordFrame()).toBe(false);
+    for (let n = 1; n <= 4; n++) {
+      vi.advanceTimersByTime(15 * 60_000 - 1);
+      expect(await budget.reserveRequest()).toBe(false);
+      expect(read).toHaveBeenCalledTimes(n);
+      vi.advanceTimersByTime(1);
+      expect(await budget.reserveRequest()).toBe(n === 4);
+    }
+    expect(read).toHaveBeenCalledTimes(5);
+  });
+
+  it("never refunds burst reservations on a late report with slightly increased usage", async () => {
+    vi.useFakeTimers().setSystemTime(new Date("2026-12-12T12:00:00Z"));
+    const read = vi.fn().mockResolvedValueOnce(balance(151_254)).mockResolvedValue(balance(151_253));
+    const budget = new CoinGeckoBudget(read);
+    for (let i = 0; i < 250; i++) expect(await budget.reserveRequest()).toBe(true);
+    expect(await budget.reserveRequest()).toBe(true);
+    expect(await budget.reserveRequest()).toBe(true);
+    expect(await budget.reserveRequest()).toBe(false);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it("rejects unverifiable quotas, backs off, then stops an existing feed if other consumers deplete the balance", async () => {
     vi.useFakeTimers();
     const read = vi.fn().mockRejectedValueOnce(new Error("Timeout")).mockResolvedValueOnce(balance(450_000))

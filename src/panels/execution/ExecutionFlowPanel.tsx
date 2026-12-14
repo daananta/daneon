@@ -1569,12 +1569,14 @@ export function ExecutionPipelineRunner({
         typeof effectiveTokenQty === "number" &&
         Number.isFinite(effectiveTokenQty) &&
         effectiveTokenQty > 0;
-      if (isDemoMode && (!Number.isFinite(rawAmountUsd) || (rawAmountUsd < 1 && step.actionKind !== "kamino-repay" && (rawAmountUsd !== 0 || hasPositiveTokenQty)))) {
+      const isAuditStep = step.protocol === "solana-audit" || step.actionKind === "audit";
+      if (isDemoMode && (!Number.isFinite(rawAmountUsd) || (!isAuditStep && rawAmountUsd < 1 &&
+          step.actionKind !== "kamino-repay" && (rawAmountUsd !== 0 || hasPositiveTokenQty)))) {
         const error = t("Mức mô phỏng tối thiểu là $1.", "Simulation requires at least $1.");
         setStepStates(prev => ({ ...prev, [step.id]: { status: "error", error } }));
         return { status: "error", error };
       }
-      if (rawAmountUsd === 0 && !hasPositiveTokenQty) {
+      if (!isAuditStep && rawAmountUsd === 0 && !hasPositiveTokenQty) {
         setStepStates((prev) => {
           const prevStep = prev[step.id];
           const keepExecuted = preserveExecuted && prevStep?.status === "executed";
@@ -1596,7 +1598,9 @@ export function ExecutionPipelineRunner({
         });
         return { status: "ok" };
       }
-      const effectiveAmountUsd = isDemoMode && step.actionKind === "kamino-repay" ? rawAmountUsd : Math.max(1, rawAmountUsd);
+      const effectiveAmountUsd = isAuditStep || (isDemoMode && step.actionKind === "kamino-repay")
+        ? rawAmountUsd
+        : Math.max(1, rawAmountUsd);
 
       if (isExternalManualExecutionStep(step)) {
         const externalLabel =
@@ -3351,12 +3355,14 @@ export function ExecutionPipelineRunner({
         }
       }
 
-      if (isDemoMode && (!Number.isFinite(rawTargetUsd) || (rawTargetUsd < 1 && step.actionKind !== "kamino-repay" && (rawTargetUsd !== 0 || hasTokenQty)))) {
+      const isAuditStep = step.protocol === "solana-audit" || step.actionKind === "audit";
+      if (isDemoMode && (!Number.isFinite(rawTargetUsd) || (!isAuditStep && rawTargetUsd < 1 &&
+          step.actionKind !== "kamino-repay" && (rawTargetUsd !== 0 || hasTokenQty)))) {
         const error = t("Mức mô phỏng tối thiểu là $1.", "Simulation requires at least $1.");
         setStepStates(prev => ({ ...prev, [step.id]: { status: "error", error } }));
         return { ok: false, status: "error", error };
       }
-      if (rawTargetUsd === 0 && !hasTokenQty) {
+      if (!isAuditStep && rawTargetUsd === 0 && !hasTokenQty) {
         const skipVi = "Bỏ qua bước này ($0 phân bổ theo thanh trượt hiện tại)";
         const skipEn = "Skipped step ($0 allocation under current slider settings)";
         const skippedState: StepRunState = {

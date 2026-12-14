@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { NextRequest } from "next/server";
-import type WebSocket from "ws";
+import WebSocket from "ws";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET, HEAD } from "@/app/api/terminal/candles/live/route";
 import { observeChart, watchCandles } from "@/components/terminal/chart/usePoolCandles";
@@ -61,6 +61,7 @@ describe("USD pool candles", () => {
 });
 
 class Socket extends EventEmitter {
+  readyState: number = WebSocket.OPEN;
   send = vi.fn();
   terminate = vi.fn();
   receive(data: unknown) { this.emit("message", Buffer.from(JSON.stringify(data))); }
@@ -80,6 +81,105 @@ function setup(allowed = true) {
 }
 
 describe("CoinGecko shared subscription", () => {
+  it.each(["welcome", "confirm"] as const)("handles a closed socket at %s without sending", async phase => {
+    const { hub, socket } = setup();
+    const viewer = vi.fn();
+    hub.watch(pool, "1m", "a", viewer);
+    await vi.advanceTimersByTimeAsync(0);
+    if (phase === "confirm") socket.receive({ type: "welcome" });
+    socket.readyState = WebSocket.CLOSED;
+    expect(() => socket.receive(phase === "welcome" ? { type: "welcome" } :
+      { type: "confirm_subscription", identifier })).not.toThrow();
+    expect(socket.send).toHaveBeenCalledTimes(phase === "welcome" ? 0 : 1);
+    expect(viewer).toHaveBeenCalledExactlyOnceWith({ type: "snapshot", reason: "unavailable" });
+    expect(socket.terminate).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["throw", "callback"] as const)("drains once on a send failure via %s", async failure => {
+    const { hub, socket } = setup();
+    const viewer = vi.fn();
+    hub.watch(pool, "1m", "a", viewer);
+    await vi.advanceTimersByTimeAsync(0);
+    socket.send.mockImplementationOnce((_, done) => {
+      if (failure === "throw") throw new Error("already closed");
+      setTimeout(() => done(new Error("write failed")), 1);
+    });
+    socket.receive({ type: "welcome" });
+    await vi.advanceTimersByTimeAsync(1);
+    socket.emit("close");
+    expect(viewer).toHaveBeenCalledExactlyOnceWith({ type: "snapshot", reason: "unavailable" });
+    expect(socket.terminate).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("closes on a rejected heartbeat and ignores a late budget denial from a disposed feed", async () => {
+    const { hub, socket, budget } = setup();
+    const viewer = vi.fn();
+    hub.watch(pool, "1m", "a", viewer);
+    await vi.advanceTimersByTimeAsync(0);
+    socket.subscribe();
+    budget.canStream.mockRejectedValueOnce(new Error("probe failed"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(viewer).toHaveBeenLastCalledWith({ type: "snapshot", reason: "unavailable" });
+    expect(vi.getTimerCount()).toBe(0);
+
+    let resolve!: (allowed: boolean) => void;
+    budget.canStream.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    const leave = hub.watch(pool, "1m", "b", viewer);
+    leave();
+    const otherViewer = vi.fn();
+    const stop = hub.watch(other, "1m", "c", otherViewer);
+    resolve(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(otherViewer).not.toHaveBeenCalled();
+    stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("ignores a heartbeat denial after the last viewer left and a new feed started", async () => {
+    const { hub, socket, budget, dial } = setup();
+    const leave = hub.watch(pool, "1m", "a", vi.fn());
+    await vi.advanceTimersByTimeAsync(0);
+    socket.subscribe();
+    const probe = Promise.withResolvers<boolean>();
+    budget.canStream.mockReturnValueOnce(probe.promise);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(budget.canStream).toHaveBeenCalledTimes(2);
+    leave();
+    const next = new Socket();
+    dial.mockReturnValueOnce(next as unknown as WebSocket);
+    const viewer = vi.fn();
+    const stop = hub.watch(pool, "1m", "a", viewer);
+    await vi.advanceTimersByTimeAsync(0);
+    next.subscribe();
+    probe.resolve(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(viewer).toHaveBeenCalledExactlyOnceWith({ type: "subscribed" });
+    expect(next.terminate).not.toHaveBeenCalled();
+    stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("snapshots all viewers before a re-entrant shutdown and releases sockets and timers once", async () => {
+    const first = new Socket(), second = new Socket();
+    const dial = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second);
+    const hub = new CandleHub({ canStream: async () => true, recordFrame: () => true }, dial);
+    const a = vi.fn(() => { leaveB(); leaveC(); throw new Error("client left"); });
+    const b = vi.fn(), c = vi.fn();
+    hub.watch(pool, "1m", "one", a);
+    const leaveB = hub.watch(pool, "1m", "one", b);
+    const leaveC = hub.watch(other, "5m", "two", c);
+    await vi.advanceTimersByTimeAsync(0);
+    hub.shutdown();
+    hub.shutdown();
+    for (const viewer of [a, b, c]) {
+      expect(viewer).toHaveBeenCalledExactlyOnceWith({ type: "snapshot", reason: "unavailable" });
+    }
+    for (const socket of [first, second]) expect(socket.terminate).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("uses one connection for two viewers, throttles bursts, and releases immediately on the last unsubscribe", async () => {
     const { hub, socket, budget, dial } = setup();
     const a = vi.fn(), b = vi.fn();
@@ -233,7 +333,50 @@ describe("transport boundaries", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("drops an old connection's callbacks, backs off and returns to snapshots on a quiet or broken stream", async () => {
+  it("sends lease-end at five minutes, then ignores late aborts and hub events", async () => {
+    vi.stubEnv("COINGECKO_API_TIER", "pro");
+    vi.stubEnv("COINGECKO_API_KEY", "test");
+    const leave = vi.fn();
+    const watch = vi.spyOn(CandleHub.prototype, "watch").mockReturnValue(leave);
+    const controller = new AbortController();
+    const response = GET(new NextRequest(url, { signal: controller.signal }));
+    vi.advanceTimersByTime(299_999);
+    expect(leave).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(await response.text()).toBe(': connected\n\ndata: {"type":"lease-end"}\n\n');
+    controller.abort();
+    watch.mock.calls[0][3]({ type: "heartbeat" });
+    expect(leave).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("releases a synchronous watch refusal and a failed enqueue before lease expiry", async () => {
+    vi.stubEnv("COINGECKO_API_TIER", "pro");
+    vi.stubEnv("COINGECKO_API_KEY", "test");
+    const leave = vi.fn();
+    const watch = vi.spyOn(CandleHub.prototype, "watch").mockImplementationOnce((_, __, ___, send) => {
+      send({ type: "snapshot", reason: "capacity" });
+      return leave;
+    }).mockReturnValue(leave);
+    expect(await GET(new NextRequest(url)).text()).toContain('"reason":"capacity"');
+    expect(leave).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+
+    const response = GET(new NextRequest(url));
+    const closed = () => { throw new TypeError("already closed"); };
+    const enqueue = vi.spyOn(ReadableStreamDefaultController.prototype, "enqueue").mockImplementationOnce(closed);
+    const close = vi.spyOn(ReadableStreamDefaultController.prototype, "close").mockImplementationOnce(closed);
+    expect(() => watch.mock.calls[1][3]({ type: "heartbeat" })).not.toThrow();
+    expect(close).toHaveBeenCalledOnce();
+    enqueue.mockRestore();
+    close.mockRestore();
+    expect(vi.getTimerCount()).toBe(0);
+    await response.body?.cancel();
+    vi.advanceTimersByTime(300_000);
+    expect(leave).toHaveBeenCalledTimes(2);
+  });
+
+  function mockFeeds() {
     const feeds: Feed[] = [];
     class Feed {
       onmessage?: (event: { data: string }) => void;
@@ -244,6 +387,54 @@ describe("transport boundaries", () => {
     }
     vi.stubGlobal("window", globalThis);
     vi.stubGlobal("EventSource", Feed);
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    return feeds;
+  }
+
+  it("renews a lease with jitter without flashing unavailable or reconnecting twice", () => {
+    const feeds = mockFeeds();
+    const status = vi.fn();
+    const stop = watchCandles(pool, "1m", status, vi.fn());
+    feeds[0].send({ type: "subscribed" });
+    feeds[0].send({ type: "lease-end" });
+    feeds[0].onerror?.();
+    expect(feeds[0].close).toHaveBeenCalledOnce();
+    expect(status).toHaveBeenCalledExactlyOnceWith("waiting");
+    vi.advanceTimersByTime(874);
+    expect(feeds).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(feeds).toHaveLength(2);
+    stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["heartbeat", "subscribed"] as const)("resets jittered retry on %s and respects fixed waits", type => {
+    const feeds = mockFeeds();
+    const stop = watchCandles(pool, "1m", vi.fn(), vi.fn());
+    vi.mocked(Math.random).mockReturnValueOnce(0);
+    feeds[0].onerror?.();
+    vi.advanceTimersByTime(1_499);
+    expect(feeds).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    feeds[1].onerror?.();
+    vi.advanceTimersByTime(4_000);
+    feeds[2].send({ type });
+    feeds[2].send({ type: "snapshot", reason: "budget" });
+    vi.advanceTimersByTime(299_999);
+    expect(feeds).toHaveLength(3);
+    vi.advanceTimersByTime(1);
+    feeds[3].send({ type: "snapshot", reason: "capacity" });
+    vi.advanceTimersByTime(60_000);
+    feeds[4].onerror?.();
+    vi.advanceTimersByTime(1_999);
+    expect(feeds).toHaveLength(5);
+    vi.advanceTimersByTime(1);
+    expect(feeds).toHaveLength(6);
+    stop();
+  });
+
+  it("drops an old connection's callbacks, backs off and returns to snapshots on a quiet or broken stream", async () => {
+    const feeds = mockFeeds();
     const change = vi.fn(), update = vi.fn();
     const stop = watchCandles(pool, "1m", change, update);
     feeds[0].send({ type: "candles", pool, tf: "1m", bars: [bar] });

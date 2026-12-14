@@ -1,3 +1,4 @@
+import { sanitizeUpstreamError } from "@/lib/error-sanitize";
 import { fetchWithJupiterKey } from "@/lib/jupiter-gateway";
 import { matchesExactIn } from "@/lib/swap-intent";
 import { NextRequest, NextResponse } from "next/server";
@@ -77,49 +78,6 @@ interface RawRpcSimulateResponse {
   };
 }
 
-const ABORT_OR_TIMEOUT_RE =
-  /this operation was aborted|the operation was aborted|aborterror|timeout(?:error)?|timed?\s*out/i;
-
-function isAbortOrTimeoutError(err: unknown): boolean {
-  if (!err) return false;
-  if (typeof err === "object" && "name" in err) {
-    const name = String((err as { name?: unknown }).name ?? "");
-    if (name === "AbortError" || name === "TimeoutError") return true;
-  }
-  if (err instanceof Error) {
-    return ABORT_OR_TIMEOUT_RE.test(err.message);
-  }
-  if (typeof err === "string") {
-    return ABORT_OR_TIMEOUT_RE.test(err);
-  }
-  return false;
-}
-
-function sanitizeUpstreamText(
-  raw: string | null | undefined,
-  fallback: string
-): string {
-  const trimmed = typeof raw === "string" ? raw.trim() : "";
-  if (!trimmed) return fallback;
-  if (ABORT_OR_TIMEOUT_RE.test(trimmed)) {
-    return UPSTREAM_TIMEOUT_MESSAGE;
-  }
-  return trimmed;
-}
-
-function sanitizeUpstreamError(err: unknown, fallback: string): string {
-  if (isAbortOrTimeoutError(err)) {
-    return UPSTREAM_TIMEOUT_MESSAGE;
-  }
-  if (err instanceof Error) {
-    return sanitizeUpstreamText(err.message, fallback);
-  }
-  if (typeof err === "string") {
-    return sanitizeUpstreamText(err, fallback);
-  }
-  return fallback;
-}
-
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
@@ -160,21 +118,13 @@ async function fetchWithRetryTimeout(
       }
     } catch (err) {
       lastError = err;
-      if (attempt >= maxAttempts) {
-        if (isAbortOrTimeoutError(err)) {
-          throw new Error(UPSTREAM_TIMEOUT_MESSAGE);
-        }
-        throw err;
-      }
+      if (attempt >= maxAttempts) throw err;
     }
 
     const jitterMs = 200 + Math.floor(Math.random() * 100);
     await new Promise((resolve) => setTimeout(resolve, jitterMs));
   }
 
-  if (isAbortOrTimeoutError(lastError)) {
-    throw new Error(UPSTREAM_TIMEOUT_MESSAGE);
-  }
   throw lastError instanceof Error
     ? lastError
     : new Error(UPSTREAM_TIMEOUT_MESSAGE);
@@ -265,9 +215,10 @@ export async function POST(request: NextRequest) {
     priceImpactPct = normalizeJupiterPriceImpactPct(quoteJson?.priceImpactPct);
     if (!quoteRes.ok || priceImpactPct === null || !quoteJson?.outAmount ||
         !matchesExactIn(quoteJson, { inputMint, outputMint, amountRaw, slippageBps })) {
-      const errMsg = sanitizeUpstreamText(
+      const errMsg = sanitizeUpstreamError(
         quoteJson?.error,
-        `Jupiter quote unavailable (HTTP ${quoteRes.status})`
+        `Jupiter quote unavailable (HTTP ${quoteRes.status})`,
+        UPSTREAM_TIMEOUT_MESSAGE
       );
       const payload: JupiterSimulateRouteResponse = {
         ok: false,
@@ -357,9 +308,10 @@ export async function POST(request: NextRequest) {
       .json()
       .catch(() => ({}))) as RawJupiterSwapResponse;
     if (!swapRes.ok || typeof swapJson?.swapTransaction !== "string") {
-      const errMsg = sanitizeUpstreamText(
+      const errMsg = sanitizeUpstreamError(
         swapJson?.error,
-        `Jupiter swap transaction build failed (HTTP ${swapRes.status})`
+        `Jupiter swap transaction build failed (HTTP ${swapRes.status})`,
+        UPSTREAM_TIMEOUT_MESSAGE
       );
       const payload: JupiterSimulateRouteResponse = {
         ok: false,
@@ -440,9 +392,10 @@ export async function POST(request: NextRequest) {
           continue;
         }
         if (rpcJson.error) {
-          lastRpcError = sanitizeUpstreamText(
+          lastRpcError = sanitizeUpstreamError(
             rpcJson.error.message,
-            `${rpcLabel} RPC error (${rpcJson.error.code ?? "unknown"})`
+            `${rpcLabel} RPC error (${typeof rpcJson.error.code === "number" ? rpcJson.error.code : "unknown"})`,
+            UPSTREAM_TIMEOUT_MESSAGE
           );
           continue;
         }
@@ -509,23 +462,16 @@ export async function POST(request: NextRequest) {
           headers: NO_STORE_HEADERS,
         });
       } catch (rpcErr) {
-        if (isAbortOrTimeoutError(rpcErr)) {
-          lastRpcError = UPSTREAM_TIMEOUT_MESSAGE;
-        } else {
-          const cleanRpcMsg = sanitizeUpstreamError(
-            rpcErr,
-            "RPC request failed"
-          );
-          lastRpcError =
-            cleanRpcMsg === UPSTREAM_TIMEOUT_MESSAGE
-              ? UPSTREAM_TIMEOUT_MESSAGE
-              : `${rpcLabel}: ${cleanRpcMsg}`;
-        }
+        const cleanRpcMsg = sanitizeUpstreamError(rpcErr, "RPC request failed", UPSTREAM_TIMEOUT_MESSAGE);
+        lastRpcError = cleanRpcMsg === UPSTREAM_TIMEOUT_MESSAGE
+          ? cleanRpcMsg
+          : `${rpcLabel}: ${cleanRpcMsg}`;
       }
     }
 
-    const sanitizedFallbackError = sanitizeUpstreamText(
+    const sanitizedFallbackError = sanitizeUpstreamError(
       lastRpcError,
+      "RPC request failed",
       UPSTREAM_TIMEOUT_MESSAGE
     );
     const fallbackFailure: JupiterSimulateRouteResponse = {
@@ -557,7 +503,8 @@ export async function POST(request: NextRequest) {
   } catch (err) {
     const errMsg = sanitizeUpstreamError(
       err,
-      "Solana transaction simulation request failed"
+      "Solana transaction simulation request failed",
+      UPSTREAM_TIMEOUT_MESSAGE
     );
     const payload: JupiterSimulateRouteResponse = {
       ok: false,

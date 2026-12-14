@@ -83,7 +83,7 @@ it("denies malformed amounts, failed metadata and wrong scales even with a cache
     qs.set(key, value);
     expect((await api(qs.toString())).status).toBe(400);
   }
-  expect((await api(ticketParams(direct, 6, 0, 0, 0))).status).toBe(503);
+  expect((await api(ticketParams(direct, 6, 0, 0, 0))).status).toBe(400);
   expect(upstream).not.toHaveBeenCalled();
   expect((await api(ticketParams({ ...direct, outputMint: pubkey(42) }, 6, 6, 0, 0))).status).toBe(503);
   expect(upstream).toHaveBeenCalled();

@@ -15,6 +15,8 @@ import {
   translatePromptToStrategyIR,
   validateStrategyIR,
 } from "@/lib/strategy-ir";
+import { executionBinding, executionIssue } from "@/lib/strategy-ir/execution-availability";
+import { verifyAndAttachMathAudit } from "@/lib/harness/math-verifier";
 import { groundShockRowUpdateReply } from "@/lib/genui/element-patch";
 import { evaluateHistoricalBacktest } from "@/lib/genui/historical-backtest";
 import {
@@ -53,6 +55,9 @@ const WIF_MINT = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm";
 
 const historyMeta = { base: { address: SOL_MINT }, quote: { address: USDC_MINT } };
 const LIVE_SOL_POOL: SolanaPool = {
+  observation: { source: "coingecko-pro", observedAt: Date.now() },
+  clmmObservation: { source: "solana-rpc", venue: "orca", slot: 100, observedAt: Date.now(),
+    address: "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE", baseMint: SOL_MINT, quoteMint: USDC_MINT },
   address: "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
   name: "SOL / USDC",
   baseSymbol: "SOL",
@@ -78,8 +83,23 @@ const LIVE_SOL_POOL: SolanaPool = {
   jupiterSwapUrl: `https://jup.ag/swap/USDC-${SOL_MINT}`,
 };
 
+function makeSolLpSpec() {
+  const ir = validateStrategyIR({
+    mode: "strategy", locale: "en",
+    capital: { amount: 2_000, denomination: "usd", symbol: "USDC" },
+    horizonDays: 30, shockRange: { minPct: -30, maxPct: 40 },
+    wantsBacktest90d: false, leverageAllowed: false,
+    legs: [{ id: "orca_lp", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC",
+      lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 100 } }],
+  }).ir!;
+  return compileStrategyIR(ir, {
+    pools: [LIVE_SOL_POOL], primaryPool: LIVE_SOL_POOL, risk: null, jupiter: null, volatility: null,
+  }).spec;
+}
+
 const LIVE_WIF_POOL: SolanaPool = {
   ...LIVE_SOL_POOL,
+  clmmObservation: undefined,
   address: "EP2ib6dYdEeqD8MfE2ezHCxX3kP3K2eLKkirfPm5eyMx",
   name: "WIF / SOL",
   baseSymbol: "WIF",
@@ -432,15 +452,8 @@ describe("Block 2.3 & 2.4 — SSOT Price Pill, Clean Labels, Tab State Isolation
   });
 
   it("isolates StrategyRunRecord & ExecutionScopeKey strictly by (nodeId + specId) so new tabs never inherit ✓ Executed", () => {
-    const specA: GenUiAppSpec = {
-      version: "1.0",
-      specId: "spec_tab_a",
-      badge: "Strategy A",
-      subtitle: "SOL LP",
-      inputs: [{ key: "capitalUsd", label: "Capital", kind: "slider", min: 500, max: 10000, step: 100, defaultValue: 2000, unit: "$" }],
-      widgets: [{ type: "kpi-grid", items: [{ label: "Cap", formula: "capitalUsd", format: "usd" }] }],
-    };
-    const specB: GenUiAppSpec = { ...specA, specId: "spec_tab_b", badge: "Strategy B" };
+    const specA = { ...makeSolLpSpec(), specId: "spec_tab_a" };
+    const specB = { ...specA, specId: "spec_tab_b" };
 
     const flowA = buildExecutionFlowFromGenUi({
       genUiNode: { id: "node_genui_1", kind: "genui-app", title: "A", poolAddress: LIVE_SOL_POOL.address, collapsed: false, params: { ...DEFAULT_NODE_PARAMS, capitalUsd: 2000 }, genUiApp: specA },
@@ -455,6 +468,8 @@ describe("Block 2.3 & 2.4 — SSOT Price Pill, Clean Labels, Tab State Isolation
       isVi: false,
     });
 
+    expect(flowA.steps.map(s => s.protocol)).toEqual(["solana-audit", "jupiter", "orca"]);
+    expect(flowB.steps).toEqual(flowA.steps);
     expect(buildExecutionScopeKey(flowA)).not.toBe(buildExecutionScopeKey(flowB));
 
     const executedRunA: StrategyRunRecord = {
@@ -723,8 +738,14 @@ describe("Review Hardening — End-to-End Edge Cases (Empty History, 4h Scaling,
 
   it("sanitizes degenerate USDC/USDC & USDC + USDC LP steps at SSOT, prevents SOL mint leak, and cleans LLM toggle labels", () => {
     // 1. Degenerate LP step sanitized inside buildExecutionFlowFromGenUi
+    const compiled = makeSolLpSpec();
     const badLpSpec: GenUiAppSpec = {
       version: "1.0",
+      evaluatedSpotSymbol: compiled.evaluatedSpotSymbol,
+      evaluatedSpotMint: compiled.evaluatedSpotMint,
+      evaluatedSpotPriceUsd: compiled.evaluatedSpotPriceUsd,
+      swapTargetPoolAddress: compiled.swapTargetPoolAddress,
+      strategySource: compiled.strategySource,
       specId: "spec_bad_lp",
       badge: "LP Test",
       subtitle: "SOL LP",
@@ -736,6 +757,9 @@ describe("Review Hardening — End-to-End Edge Cases (Empty History, 4h Scaling,
       executionSteps: [
         {
           id: "step_orca_lp",
+          inputMint: SOL_MINT,
+          secondaryInputMint: USDC_MINT,
+          poolAddress: LIVE_SOL_POOL.address,
           protocol: "orca",
           action: "lp",
           title: "Deposit USDC + USDC LP on Orca",
@@ -747,7 +771,9 @@ describe("Review Hardening — End-to-End Edge Cases (Empty History, 4h Scaling,
       ],
     };
 
-    const normalized = parseAndNormalizeGenUiAppSpec(badLpSpec)!;
+    const normalized = verifyAndAttachMathAudit(parseAndNormalizeGenUiAppSpec(badLpSpec)!, LIVE_SOL_POOL);
+    normalized.strategySource!.executionBinding = executionBinding(normalized);
+    expect(executionIssue(normalized, LIVE_SOL_POOL)).toBeUndefined();
     const toggle = normalized.inputs.find((i) => i.key === "modeToggle");
     expect(toggle?.label).not.toMatch(/0\s*=|1\s*=/);
     expect(toggle?.label).toBe("Execute LP SOL (Off = Spot WIF)");
@@ -777,6 +803,9 @@ describe("Review Hardening — End-to-End Edge Cases (Empty History, 4h Scaling,
     // 2. resolveSpecCoupledPool without evalMint NEVER leaks SOL_MINT into a WIF spec
     const wifNoMintSpec: GenUiAppSpec = {
       ...normalized,
+      strategySource: undefined,
+      evaluatedSpotMint: undefined,
+      swapTargetPoolAddress: undefined,
       swapTargetSymbol: "WIF",
       evaluatedSpotSymbol: "WIF",
       evaluatedSpotPriceUsd: 0.1172,

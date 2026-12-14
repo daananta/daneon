@@ -3,7 +3,8 @@ import {
   buildContextualDrillDowns,
   buildExecutionFlowFromGenUi,
 } from "@/lib/execution-flow";
-import type { GenUiAppSpec } from "@/lib/genui-engine";
+import { compileStrategyIR, validateStrategyIR } from "@/lib/strategy-ir";
+import { SOL_MINT, USDC_MINT } from "@/lib/solana-onchain";
 import {
   computePaperPortfolioStats,
   createInitialPaperWallet,
@@ -20,11 +21,14 @@ import { DEFAULT_NODE_PARAMS, type WhiteboardNodeItem } from "@/whiteboard/types
 
 const MOCK_SOL_POOL: SolanaPool = {
   address: "sol-usdc-orca-pool",
+  observation: { source: "coingecko-pro", observedAt: Date.now() },
+  clmmObservation: { source: "solana-rpc", venue: "orca", slot: 100, observedAt: Date.now(),
+    address: "sol-usdc-orca-pool", baseMint: SOL_MINT, quoteMint: USDC_MINT },
   name: "SOL / USDC",
   baseSymbol: "SOL",
   quoteSymbol: "USDC",
-  baseMint: "So11111111111111111111111111111111111111112",
-  quoteMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  baseMint: SOL_MINT,
+  quoteMint: USDC_MINT,
   dexId: "orca-whirlpool",
   dexName: "Orca Whirlpool",
   priceUsd: 60.6,
@@ -75,20 +79,20 @@ describe("Strategy Workflow Pipeline & Honest Demo Accounting", () => {
   });
 
   it("uses exact computed base-inventory USD for CLMM LP Jupiter prep leg when present in spec", () => {
-    const asymmetricLpSpec: GenUiAppSpec = {
-      version: "1.0",
-      subtitle: "LP SOL/USDC vs HODL",
-      badge: "CLMM LP",
-      inputs: [
-        { key: "capitalUsd", label: "Vốn LP", kind: "slider", defaultValue: 7_500, min: 500, max: 50_000, step: 250, unit: "$" },
-        { key: "rangePct", label: "Biên giá ±%", kind: "slider", defaultValue: 30, min: 5, max: 80, step: 5, unit: "%" },
-        { key: "horizonDays", label: "Số ngày", kind: "slider", defaultValue: 90, min: 7, max: 365, step: 1, unit: "ngày" },
-      ],
-      computed: [
-        { key: "solInventoryUsd", formula: "capitalUsd * 0.429444" }, // ~$3,220.83
-      ],
-      widgets: [],
-    };
+    const ir = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 7_500, denomination: "usd", symbol: "USDC" },
+      horizonDays: 90,
+      shockRange: { minPct: -40, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [{ id: "lp_sol", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC",
+        lowerPct: 30, upperPct: 30, funding: { source: "wallet", weightPct: 100 } }],
+    }).ir!;
+    const lpSpec = compileStrategyIR(ir, {
+      pools: [MOCK_SOL_POOL], primaryPool: MOCK_SOL_POOL, risk: null, jupiter: null, volatility: null,
+    }).spec;
     const node: WhiteboardNodeItem = {
       id: "node_lp_exact",
       kind: "genui-app",
@@ -97,7 +101,7 @@ describe("Strategy Workflow Pipeline & Honest Demo Accounting", () => {
       collapsed: false,
       expanded: true,
       params: { ...DEFAULT_NODE_PARAMS, capitalUsd: 7_500, horizonDays: 90 },
-      genUiApp: asymmetricLpSpec,
+      genUiApp: lpSpec,
       genUiValues: { capitalUsd: 7_500, rangePct: 30, horizonDays: 90 },
     };
 
@@ -112,17 +116,17 @@ describe("Strategy Workflow Pipeline & Honest Demo Accounting", () => {
       "jupiter",
       "orca",
     ]);
-    // Step 2 matches exact solInventoryUsd (~$3,220.83, ~43%) instead of hardcoded 50% ($3,750)!
-    expect(flow.steps[1].amountFormula).toBe("solInventoryUsd");
+    // Step 2 matches exact lp_sol_prepUsd (~$3,220.83, ~43%) instead of hardcoded 50% ($3,750)!
+    expect(flow.steps[1].amountFormula).toBe("lp_sol_prepUsd");
     expect(flow.steps[1].amountUsd).toBeCloseTo(3_220.83, 1);
     expect(flow.steps[1].feedsLpStepId).toBe(flow.steps[2].id);
-    expect(flow.steps[1].titleVi).toContain("V3");
+    expect(flow.steps[1].titleVi).toContain("Jupiter");
     expect(flow.steps[2].amountUsd).toBe(7_500);
     expect(flow.steps[2].rangePct).toBe(30);
 
     // Contextual drill-down actions carry tuned $7,500, ±30%, 90 ngày parameters
     const drillDowns = buildContextualDrillDowns({
-      spec: asymmetricLpSpec,
+      spec: lpSpec,
       values: node.genUiValues,
       pool: MOCK_SOL_POOL,
       flowConfig: flow,

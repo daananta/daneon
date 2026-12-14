@@ -45,22 +45,24 @@ export function watchCandles(
   let retry: number | undefined;
   let watchdog: number | undefined;
   let quiet: number | undefined;
-  let delay = 2000;
+  let delay = 2_000;
 
   function disconnect() {
     window.clearTimeout(watchdog);
     window.clearTimeout(quiet);
     window.clearTimeout(retry);
-    source?.close();
+    const feed = source;
     source = undefined;
+    feed?.close();
   }
   function fallback(reason: StreamStop) {
     disconnect();
     status(reason);
     if (reason === "disabled") return;
-    const wait = reason === "budget" ? 300_000 : reason === "capacity" ? 60_000 : delay;
+    const wait = reason === "budget" ? 300_000 : reason === "capacity" ? 60_000 :
+      Math.floor(delay * (0.75 + Math.random() * 0.5));
     retry = window.setTimeout(connect, wait);
-    delay = Math.min(60_000, delay * 2);
+    if (reason === "unavailable") delay = Math.min(60_000, delay * 2);
   }
   function connect() {
     const qs = new URLSearchParams({ pool, tf });
@@ -80,19 +82,24 @@ export function watchCandles(
       let msg: CandleEvent;
       try { msg = JSON.parse(event.data); }
       catch { return fallback("unavailable"); }
+      if (msg?.type === "lease-end") {
+        disconnect();
+        retry = window.setTimeout(connect, 250 + Math.floor(Math.random() * 1250));
+        return;
+      }
       window.clearTimeout(watchdog);
       watchdog = window.setTimeout(timedOut, 25_000);
       if (msg?.type === "snapshot") return fallback(msg.reason);
-      if (msg?.type === "heartbeat") return;
-      if (msg?.type === "subscribed") {
-        status("waiting");
+      if (msg?.type === "heartbeat" || msg?.type === "subscribed") {
+        delay = 2_000;
+        if (msg.type === "subscribed") status("waiting");
         return;
       }
       if (msg?.type !== "candles" || msg.pool !== pool || msg.tf !== tf ||
           !Array.isArray(msg.bars) || !msg.bars.length || !msg.bars.every(bar => validBar(bar, tf))) {
         return fallback("unavailable");
       }
-      delay = 2000;
+      delay = 2_000;
       onBars(msg.bars);
       status("live");
       window.clearTimeout(quiet);

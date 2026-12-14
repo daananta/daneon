@@ -1,3 +1,4 @@
+import { sanitizeUpstreamError } from "@/lib/error-sanitize";
 import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
 import { NextRequest, NextResponse } from "next/server";
 import {
@@ -691,9 +692,10 @@ export async function GET(request: NextRequest) {
       headers: { "Cache-Control": "public, s-maxage=15, stale-while-revalidate=30" },
     });
   } catch (err) {
-    const message =
-      err instanceof Error ? err.message : "Failed to build token comparison";
-    return NextResponse.json({ error: message }, { status: 502 });
+    return NextResponse.json(
+      { error: sanitizeUpstreamError(err, "Failed to build token comparison") },
+      { status: 502, headers: { "Cache-Control": "no-store" } }
+    );
   } finally {
     if (isOwner && inFlightCompare.get(cacheKey) === promise) {
       inFlightCompare.delete(cacheKey);

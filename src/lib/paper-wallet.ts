@@ -331,22 +331,29 @@ export interface DemoSnapshot {
   strategyRuns: StrategyRunRecord[];
 }
 
+export type DemoSaveOutcome = "saved" | "noop" | "conflict";
+
 /** Prepare, check, persist and publish synchronously while holding the same lock.
  * A stale tab, denied lock, storage error or rejected guard leaves both halves intact. */
-export function savePaperWallet(
+export async function savePaperWallet(
   expected: PaperWalletState,
   prepare: () => DemoSnapshot | null,
   publish: (next: DemoSnapshot) => void,
-): Promise<boolean> {
-  return serializeDemoWrite(() => {
-    if (typeof window === "undefined" || expected.readOnly) return false;
+  current?: () => boolean,
+): Promise<DemoSaveOutcome> {
+  let noop = false;
+  const saved = await serializeDemoWrite(() => {
+    const next = current?.() === false ? null : prepare();
+    if (!next) {
+      noop = true;
+      return false;
+    }
+    if (typeof window === "undefined" || expected.readOnly || next.paperWallet.readOnly) return false;
     const storage = window.localStorage;
     const observed = observedSnapshot.get(expected);
     if (storage.getItem(PAPER_WALLET_STORAGE_KEY) !== (observed?.raw ?? null)) return false;
     // The first v2 write must still match both halves of the v1 snapshot.
     if (!observed?.combined && storage.getItem(STRATEGY_RUNS_STORAGE_KEY) !== (observed?.runsRaw ?? null)) return false;
-    const next = prepare();
-    if (!next || next.paperWallet.readOnly) return false;
     const demoRuns = next.strategyRuns.filter(r => r.tradingMode === "demo");
     if (demoRuns.length > MAX_STRATEGY_RUNS || !demoRuns.every(isValidDemoRun) ||
         new Set(demoRuns.map(r => r.id)).size !== demoRuns.length) return false;
@@ -357,24 +364,36 @@ export function savePaperWallet(
     publish(next);
     return true;
   });
+  return saved ? "saved" : noop ? "noop" : "conflict";
 }
 
 /** This updates local history only. It never writes the wallet or changes
  * any legacy Demo row. Keep the same tab's first v2 save bound to the new list. */
-export function saveRealRunHistory(wallet: PaperWalletState, runs: StrategyRunRecord[]) {
+export async function saveRealRunHistory(
+  wallet: PaperWalletState, runs: StrategyRunRecord[], current?: () => boolean,
+): Promise<StrategyRunRecord[] | null> {
   const observed = observedSnapshot.get(wallet);
   if (typeof window === "undefined" || observed?.runsRaw === undefined) return null;
-  try {
+  const expectedRuns = observed.runsRaw;
+  let saved: StrategyRunRecord[] | null = null;
+  const write = () => {
+    if (current?.() === false || observedSnapshot.get(wallet) !== observed) return false;
     const storage = window.localStorage;
-    if (!observed.combined && storage.getItem(PAPER_WALLET_STORAGE_KEY) !== observed.raw) return null;
-    if (storage.getItem(STRATEGY_RUNS_STORAGE_KEY) !== observed.runsRaw) return null;
-    const update = realHistoryUpdate(runs, observed.combined, observed.runsRaw, !!wallet.readOnly);
-    if (!update) return null;
+    if (!observed.combined && storage.getItem(PAPER_WALLET_STORAGE_KEY) !== observed.raw) return false;
+    if (storage.getItem(STRATEGY_RUNS_STORAGE_KEY) !== expectedRuns) return false;
+    const update = realHistoryUpdate(runs, observed.combined, expectedRuns, !!wallet.readOnly);
+    if (!update) return false;
     const raw = JSON.stringify(update.rows);
     storage.setItem(STRATEGY_RUNS_STORAGE_KEY, raw);
-    if (storage.getItem(STRATEGY_RUNS_STORAGE_KEY) !== raw) return null;
+    if (storage.getItem(STRATEGY_RUNS_STORAGE_KEY) !== raw) return false;
     observed.runsRaw = raw;
-    return update.runs;
+    saved = update.runs;
+    return true;
+  };
+  try {
+    // Only v1 shares this key with Demo. Serialize against the first v2 migration.
+    const ok = observed.combined ? write() : await serializeDemoWrite(write);
+    return ok ? saved : null;
   } catch {
     return null;
   }

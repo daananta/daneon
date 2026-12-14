@@ -2,7 +2,7 @@
 
 import { demoPriceSources } from "@/lib/demo/positions";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useExitQuote } from "./right-panel/useExitQuote";
 import { isLiveTicketQuote } from "@/lib/ticket-quote";
 import { effectiveFeeBps } from "@/lib/market-risk/pool-fees";
@@ -121,6 +121,9 @@ export function TerminalRightStats({
   const requestWalletRefresh = useWorkbenchStore((s) => s.requestWalletRefresh);
 
   const [tradeSide, setTradeSide] = useState<"buy" | "sell">("buy");
+  const [swapSigning, setSwapSigning] = useState(false);
+  const [paperExecuting, setPaperExecuting] = useState(false);
+  const executing = swapSigning || paperExecuting;
   const [activeRailTab, setActiveRailTab] = useState<"swap" | "wallet">("swap");
   const [quoteAssetByPool, setQuoteAssetByPool] = useState<{
     poolAddress: string;
@@ -276,7 +279,7 @@ export function TerminalRightStats({
   const quoteSymbol = activeQuoteAsset;
   const quoteDecimals = activeQuoteAsset === "SOL" ? 9 : 6;
   const isBuySide = tradeSide === "buy";
-  const quoteScopeKey = `${poolAddress}:${baseMint}:${quoteMint}:${tradeSide}`;
+  const quoteScopeKey = `${swapMode}:${walletAddress ?? "public"}:${poolAddress}:${baseMint}:${quoteMint}:${tradeSide}`;
   const sellAmountInput =
     sellInputByMint.mint === baseMint ? sellInputByMint.value : "";
   const setSellAmountInput = (value: string) =>
@@ -457,12 +460,24 @@ export function TerminalRightStats({
     sellAmountInput,
     sellInputUnit === "usd" ? 1_000_000 : 1_000_000_000_000_000,
   );
-  const parsedSellAmount =
+  const liveSellAmount =
     sellInputUnit === "usd"
       ? activeLivePriceUsd > 0
         ? parsedSellRawInput / activeLivePriceUsd
         : 0
       : parsedSellRawInput;
+  // Snapshot the committed conversion in the start handler, never read a mutable
+  // ref during render. Explicit edits or a different wallet still invalidate it.
+  const sellScope = `${quoteScopeKey}:${sellInputUnit}:${sellAmountInput}`;
+  const frozenSellAmountRef = useRef(liveSellAmount);
+  const [frozenSell, setFrozenSell] = useState<{ scope: string; amount: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!executing) frozenSellAmountRef.current = liveSellAmount;
+  }, [executing, liveSellAmount]);
+  const freezeSellAmount = () => {
+    if (!executing && !isBuySide) setFrozenSell({ scope: sellScope, amount: frozenSellAmountRef.current });
+  };
+  const parsedSellAmount = executing && frozenSell?.scope === sellScope ? frozenSell.amount : liveSellAmount;
   const activeInputAmountUi = isBuySide ? parsedBuyAmount : parsedSellAmount;
   const activeInputMint = isBuySide ? quoteMint : baseMint;
   const activeOutputMint = isBuySide ? baseMint : quoteMint;
@@ -555,7 +570,7 @@ export function TerminalRightStats({
       ? `https://www.coingecko.com/en/coins/${pool.coingeckoCoinId}`
       : geckoTerminalUrl;
 
-  const simScopeKey = `${poolAddress}:${baseMint}:${quoteMint}:${tradeSide}:${activeAmountRaw}:${slippageBps}:${priorityFeeTier}:${jitoMev ? "jito" : "std"}:${walletAddress ?? "public"}`;
+  const simScopeKey = `${quoteScopeKey}:${activeAmountRaw}:${slippageBps}:${priorityFeeTier}:${jitoMev ? "jito" : "std"}`;
 
   const intent = { inputMint: activeInputMint, outputMint: activeOutputMint, amountRaw: activeAmountRaw, slippageBps };
   const inputDecimals = isBuySide ? quoteDecimals : authoritativeBaseDecimals;
@@ -761,19 +776,23 @@ export function TerminalRightStats({
     ],
   );
 
-  const intelPendingForBuy =
-    isBuySide && baseMint !== SOL_MINT && intelLoading && !solanaIntel;
+  const requiresBuyIntel = isBuySide && baseMint !== SOL_MINT && baseMint !== USDC_MINT;
+  const intelPendingForBuy = requiresBuyIntel && intelLoading && !solanaIntel;
+  const liveAuditUnavailable = swapMode === "real" && requiresBuyIntel &&
+    (intelQuery.isError || !solanaIntel || solanaIntel.onChain?.ok !== true);
   const verdictTier = verdict.level;
   const dangerConfirmKey = `${swapMode}:${baseMint}:${quoteMint}:${swapAmountInput}`;
   const validEntry = !!jupiterQuote && isLiveTicketQuote(jupiterQuote, intent) &&
     jupiterQuote.outputDecimals === activeOutputDecimals && canSimulateSwap;
   const exitQuote = useExitQuote(
-    open && isBuySide && validEntry ? jupiterQuote : null, intent, quoteDecimals, lastFetchedAt,
+    open && isBuySide && validEntry ? jupiterQuote : null, intent, quoteDecimals, lastFetchedAt, executing,
   );
   const matchingPool = poolDetail?.baseToken.address === baseMint &&
     (!pool || poolDetail.address === pool.address) ? poolDetail : null;
   const previous = useWorkbenchStore(s => unresolvedSwap(s.liveTrades, walletAddress ?? null, intent));
-  const liveBlock = previous && isAwaitingStatus(previous)
+  const liveBlock = liveAuditUnavailable
+    ? t("Chưa xác minh được mint trên chuỗi. Đã khóa mua trên Mainnet.", "On-chain mint verification unavailable. Live buy blocked.")
+    : previous && isAwaitingStatus(previous)
     ? t("Lệnh trùng đang chờ xác nhận. Xem Danh mục.", "Identical swap pending. Check Portfolio.")
     : jitoMev && swapMode === "real"
     ? t("Hãy tắt tip Jito để ký. Tip chỉ dành cho mô phỏng.", "Turn off Jito tip to sign. Tips are simulation-only.")
@@ -793,8 +812,6 @@ export function TerminalRightStats({
     paperDangerConfirmScope === dangerConfirmKey;
 
   const {
-    paperExecuting,
-    swapSigning,
     swapStatus,
     simLoading,
     simResult,
@@ -803,6 +820,7 @@ export function TerminalRightStats({
     handlePrepareAndSignSwap,
     handleExecutePaperTrade,
   } = useSwapExecution({
+    swapSigning, setSwapSigning, paperExecuting, setPaperExecuting,
     liveBlock, lastFetchedAt,
     poolAddress,
     baseMint,
@@ -843,7 +861,7 @@ export function TerminalRightStats({
     onClearSellInput: () => setSellInputByMint({ mint: baseMint, value: "" }),
   });
 
-  const quoteCountdownSec = useQuoteRefresh(ticketKey, swapSigning || paperExecuting, ticket);
+  const quoteCountdownSec = useQuoteRefresh(ticketKey, executing, ticket);
 
   const effectiveUpdatedAt =
     updatedAt ?? (intelQuery.dataUpdatedAt || lastFetchedAt || null);
@@ -1192,8 +1210,14 @@ export function TerminalRightStats({
                 walletAddress={walletAddress ?? null}
                 jupiterSwapUrl={jupiterSwapUrl}
                 onSimulateSwap={() => void handleSimulateSwap()}
-                onExecutePaperTrade={(bypass) => void handleExecutePaperTrade(bypass)}
-                onPrepareAndSignSwap={() => void handlePrepareAndSignSwap()}
+                onExecutePaperTrade={(bypass) => {
+                  freezeSellAmount();
+                  void handleExecutePaperTrade(bypass);
+                }}
+                onPrepareAndSignSwap={() => {
+                  freezeSellAmount();
+                  void handlePrepareAndSignSwap();
+                }}
                 onOpenWalletConnect={onOpenWalletConnect}
               />
 

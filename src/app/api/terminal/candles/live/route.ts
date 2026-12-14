@@ -38,30 +38,54 @@ export function GET(request: NextRequest) {
   let release: (() => void) | undefined;
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
-      if (request.signal.aborted) return controller.close();
-      // Admission can refuse synchronously, before watch returns the release function.
-      let unsubscribe: () => void = () => {};
+      let closed = false;
+      let unsub: (() => void) | null = null;
       // Bound orphaned connections even behind proxies that swallow disconnects.
-      const lease = setTimeout(close, 5 * 60_000);
+      const lease = setTimeout(() => {
+        enqueue(encode({ type: "lease-end" }));
+        close();
+      }, 5 * 60_000);
+      lease.unref?.();
       function cleanup() {
+        if (closed) return;
+        closed = true;
         clearTimeout(lease);
         request.signal.removeEventListener("abort", close);
-        unsubscribe();
         release = undefined;
+        unsub?.();
+        unsub = null;
       }
       function close() {
-        if (!release) return;
+        if (closed) return;
         cleanup();
-        controller.close();
+        try {
+          controller.close();
+        } catch {
+          // The reader may already have cancelled the stream.
+        }
+      }
+      function enqueue(chunk: Uint8Array) {
+        if (closed) return false;
+        try {
+          controller.enqueue(chunk);
+          return true;
+        } catch {
+          close();
+          return false;
+        }
       }
       release = cleanup;
+      if (request.signal.aborted) return close();
       request.signal.addEventListener("abort", close, { once: true });
-      controller.enqueue(encoder.encode(": connected\n\n"));
-      unsubscribe = candleHub().watch(pool, tf, ip, event => {
+      if (!enqueue(encoder.encode(": connected\n\n"))) return;
+      const leave = candleHub().watch(pool, tf, ip, event => {
         if ((controller.desiredSize ?? 0) <= 0) return close();
-        controller.enqueue(encode(event));
+        enqueue(encode(event));
         if (event.type === "snapshot") close();
       });
+      // Admission can refuse synchronously, before watch returns the release function.
+      if (closed) leave();
+      else unsub = leave;
     },
     cancel() { release?.(); },
   }, { highWaterMark: 8 });

@@ -143,6 +143,10 @@ async function fetchJupiterSimulateWithRetry(
 }
 
 export interface UseSwapExecutionParams {
+  swapSigning: boolean;
+  setSwapSigning: (signing: boolean) => void;
+  paperExecuting: boolean;
+  setPaperExecuting: (executing: boolean) => void;
   poolAddress: string;
   baseMint: string;
   baseSymbol: string;
@@ -185,6 +189,7 @@ export interface UseSwapExecutionParams {
 }
 
 export function useSwapExecution({
+  swapSigning, setSwapSigning, paperExecuting, setPaperExecuting,
   liveBlock, lastFetchedAt,
   poolAddress,
   baseMint,
@@ -237,8 +242,6 @@ export function useSwapExecution({
     activeOrder.current = order;
     return () => { activeOrder.current = null; };
   }, [order, walletProvider]);
-  const [paperExecuting, setPaperExecuting] = useState(false);
-  const [swapSigning, setSwapSigning] = useState(false);
   const [swapStatusState, setSwapStatusState] = useState<
     ({ key: string } & SwapStatusNotice) | null
   >(null);
@@ -453,7 +456,7 @@ export function useSwapExecution({
   };
 
   const handlePrepareAndSignSwap = async () => {
-    if (signing.current || useWorkbenchStore.getState().tradingMode !== "real" ||
+    if (swapSigning || paperExecuting || signing.current || useWorkbenchStore.getState().tradingMode !== "real" ||
         !canSignMainnet("terminal", "jupiter")) return;
     if (
       !walletAddress ||
@@ -767,7 +770,7 @@ export function useSwapExecution({
   };
 
   const handleExecutePaperTrade = async (bypassDangerGate = false) => {
-    if (settlingDemo.current) return;
+    if (swapSigning || paperExecuting || settlingDemo.current) return;
     if (paperWallet.readOnly) {
       toast.error(t("Dữ liệu Demo không đầy đủ. Ví đang ở chế độ chỉ đọc.", "Demo data is incomplete. The wallet is read only."));
       return;
@@ -1036,8 +1039,6 @@ export function useSwapExecution({
   };
 
   return {
-    paperExecuting,
-    swapSigning,
     swapStatus,
     simLoading,
     simResult,

@@ -9,6 +9,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
+import { setBoundedMap } from "@/lib/rate-limit";
 
 export interface LiveMintTickState {
   priceUsd: number | null;
@@ -57,6 +58,7 @@ export const EMPTY_TICK_STATE: LiveMintTickState = Object.freeze({
 
 const channels = new Map<string, MintTickChannel>();
 const lastKnownStateByMint = new Map<string, LiveMintTickState>();
+const pendingOutliers = new Map<string, { priceUsd: number; count: number }>();
 const MAX_LAST_KNOWN_MINTS = 250;
 let visibilityHooked = false;
 let activityHooked = false;
@@ -139,6 +141,7 @@ async function pollChannel(channel: MintTickChannel): Promise<void> {
       timestampMs?: unknown;
       source?: unknown;
     };
+    if (controller.signal.aborted) return;
 
     const price =
       typeof data.priceUsd === "number" &&
@@ -164,11 +167,19 @@ async function pollChannel(channel: MintTickChannel): Promise<void> {
       !isJupiterSource &&
       prevValidPrice !== null &&
       prevValidPrice > 0 &&
+      channel.state.updatedAt !== null && Date.now() - channel.state.updatedAt <= 60_000 &&
       Math.abs(price - prevValidPrice) / prevValidPrice > 0.6
     ) {
-      // Reject single-tick >60% non-Jupiter fallback spikes to prevent equity flicker
-      return;
+      // Confirm a large move before replacing a recent price. An old price must not pin the chart.
+      const candidate = pendingOutliers.get(channel.mint);
+      const count = candidate && Math.abs(price - candidate.priceUsd) / candidate.priceUsd <= 0.15
+        ? candidate.count + 1 : 1;
+      if (count < 2) {
+        setBoundedMap(pendingOutliers, channel.mint, { priceUsd: price, count }, MAX_LAST_KNOWN_MINTS);
+        return;
+      }
     }
+    pendingOutliers.delete(channel.mint);
 
     const prevPriceUsd =
       typeof data.prevPriceUsd === "number" && Number.isFinite(data.prevPriceUsd)
@@ -374,6 +385,7 @@ export function subscribeMintTick(
     ch.listeners.delete(subscription);
     if (ch.listeners.size === 0) {
       rememberValidMintState(key, ch.state);
+      pendingOutliers.delete(key);
       stopChannelTimer(ch);
       channels.delete(key);
     } else if (ch.timer !== null) {

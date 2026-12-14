@@ -512,36 +512,42 @@ describe("Pure Solana DeFi Business-Logic Audit Regressions (Rules 1-9)", () => 
     );
 
     // 3. Pure PAXG allocation never inverts PAXG/SOL weights
-    const paxgSpec = {
-      version: "1.0" as const,
-      badge: "PAXG Gold Shield",
-      subtitle: "Defensive PAXG",
-      inputs: [
-        { key: "capitalUsd", label: "Vốn", kind: "slider" as const, min: 500, max: 50_000, step: 500, defaultValue: 10_000, unit: "$" },
-        { key: "goldWeightPct", label: "PAXG %", kind: "slider" as const, min: 0, max: 100, step: 5, defaultValue: 80, unit: "%" },
-        { key: "usdcWeightPct", label: "USDC %", kind: "slider" as const, min: 0, max: 100, step: 5, defaultValue: 20, unit: "%" },
+    const paxgIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 10_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -30, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [
+        { id: "gold", kind: "spot", asset: "PAXG", funding: { source: "wallet", weightPct: 80 } },
+        { id: "cash", kind: "reserve", asset: "USDC", funding: { source: "wallet", weightPct: 20 } },
       ],
-      widgets: [],
-    };
+    }).ir!;
+    const paxgSpec = compileStrategyIR(paxgIr, {
+      pools: [priceOfGold], primaryPool: priceOfGold, risk: null, jupiter: null, volatility: null,
+    }).spec;
     const paxgNode: WhiteboardNodeItem = {
       id: "node_paxg_only",
       kind: "genui-app",
       title: "Phòng vệ vàng PAXG",
-      poolAddress: MOCK_SOL_POOL.address,
+      poolAddress: priceOfGold.address,
       collapsed: false,
       expanded: true,
       params: { ...DEFAULT_NODE_PARAMS },
       genUiApp: paxgSpec,
-      genUiValues: { capitalUsd: 10_000, goldWeightPct: 80, usdcWeightPct: 20 },
+      genUiValues: { capitalUsd: 10_000, w_gold: 80 },
     };
     const paxgFlow = buildExecutionFlowFromGenUi({
       genUiNode: paxgNode,
-      pool: MOCK_SOL_POOL,
+      pool: priceOfGold,
       prompt: "Mua 80% vàng PAXG + giữ 20% USDC phòng thủ",
       isVi: true,
     });
-    const paxgStep = paxgFlow.steps.find((s) => s.outputMint === PAXG_SOLANA_MINT);
+    const paxgStep = paxgFlow.steps.find((s) => s.protocol === "jupiter" && s.outputMint === PAXG_SOLANA_MINT);
     expect(paxgStep?.amountUsd).toBe(8_000);
+    expect(paxgFlow.steps.find(s => s.protocol === "reserve")).toMatchObject({ outputMint: USDC_MINT, amountUsd: 2_000 });
 
     // 4. StrategyRunRecord records exact pipeline capital
     const run = buildInitialStrategyRun({

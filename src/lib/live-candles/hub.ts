@@ -26,6 +26,7 @@ export class CandleHub {
   private feeds = new Map<string, Feed>();
   private clients = new Map<string, number>();
   private viewers = 0;
+  private shuttingDown = false;
 
   constructor(private readonly budget: Budget, private readonly dial = connect) {}
 
@@ -36,7 +37,32 @@ export class CandleHub {
     }
   }
 
+  shutdown(): void {
+    if (this.shuttingDown) return;
+    this.shuttingDown = true;
+    // A terminal notification can synchronously unsubscribe even a different viewer.
+    const active = [...this.feeds.values()].map(feed => ({ feed, viewers: [...feed.viewers] }));
+    for (const { feed, viewers } of active) {
+      for (const send of viewers) {
+        try {
+          send({ type: "snapshot", reason: "unavailable" });
+        } catch {
+          // A disconnected client must not prevent the remaining feeds from draining.
+        }
+      }
+      feed.close();
+    }
+    this.feeds.clear();
+    this.clients.clear();
+    this.viewers = 0;
+    this.shuttingDown = false;
+  }
+
   watch(pool: string, tf: ChartTimeframe, ip: string, send: Send): () => void {
+    if (this.shuttingDown) {
+      send({ type: "snapshot", reason: "unavailable" });
+      return () => {};
+    }
     const key = pool + ":" + tf;
     const count = this.clients.get(ip) ?? 0;
     const existing = this.feeds.get(key);
@@ -78,15 +104,21 @@ export class CandleHub {
   }
 
   private async start(feed: Feed, pool: string, tf: ChartTimeframe) {
+    let disposed = false;
+    feed.close = () => { disposed = true; };
     const publish = (event: CandleEvent) => {
       for (const viewer of feed.viewers) viewer(event);
     };
-    const fallback = (reason: StreamStop) => publish({ type: "snapshot", reason });
-    if (!await this.budget.canStream()) return this.stopForBudget();
-    if (!feed.viewers.size) return;
+    const fallback = (reason: StreamStop) => {
+      if (disposed || !feed.viewers.size) return;
+      publish({ type: "snapshot", reason });
+    };
 
     let socket: WebSocket;
     try {
+      const allowed = await this.budget.canStream();
+      if (disposed || !feed.viewers.size) return;
+      if (!allowed) return this.stopForBudget();
       socket = this.dial();
     } catch {
       return fallback("unavailable");
@@ -103,25 +135,43 @@ export class CandleHub {
       pending = [];
       publish({ type: "candles", pool, tf, bars });
     }, 1000);
+    flush.unref?.();
     const heartbeat = setInterval(async () => {
-      const now = Date.now();
-      if ((!feed.subscribed && now - opened >= 10_000) || now - lastContact > 35_000) {
-        return fallback("unavailable");
+      try {
+        const now = Date.now();
+        if ((!feed.subscribed && now - opened >= 10_000) || now - lastContact > 35_000) {
+          return fallback("unavailable");
+        }
+        const allowed = await this.budget.canStream();
+        if (disposed || !feed.viewers.size) return;
+        if (!allowed) return this.stopForBudget();
+        publish({ type: "heartbeat" });
+      } catch {
+        fallback("unavailable");
       }
-      if (!await this.budget.canStream()) return this.stopForBudget();
-      publish({ type: "heartbeat" });
     }, 10_000);
+    heartbeat.unref?.();
     feed.close = () => {
+      if (disposed) return;
+      disposed = true;
       clearInterval(flush);
       clearInterval(heartbeat);
       pending = [];
       socket.terminate();
     };
+    const send = (message: object) => {
+      try {
+        if (socket.readyState !== WebSocket.OPEN) return fallback("unavailable");
+        socket.send(JSON.stringify(message), err => { if (err) fallback("unavailable"); });
+      } catch {
+        fallback("unavailable");
+      }
+    };
     socket.on("error", () => fallback("unavailable"));
     socket.on("close", () => fallback("unavailable"));
     socket.on("ping", () => { lastContact = Date.now(); });
     socket.on("message", data => {
-      if (!feed.viewers.size) return;
+      if (disposed || !feed.viewers.size) return;
       if (!this.budget.recordFrame()) return this.stopForBudget();
       lastContact = Date.now();
       let msg: Record<string, unknown>;
@@ -134,14 +184,14 @@ export class CandleHub {
           (typeof msg.code === "number" && msg.code >= 4000)) return fallback("unavailable");
       if (msg.type === "welcome" && phase === "welcome") {
         phase = "confirm";
-        socket.send(JSON.stringify({ command: "subscribe", identifier }));
+        send({ command: "subscribe", identifier });
       } else if (msg.type === "confirm_subscription" && msg.identifier === identifier && phase === "confirm") {
         phase = "pool";
-        socket.send(JSON.stringify({
+        send({
           command: "message", identifier,
           data: JSON.stringify({ "network_id:pool_addresses": ["solana:" + pool],
             interval: tf, token: "base", action: "set_pools" }),
-        }));
+        });
       } else if (msg.code === 2000 && phase === "pool") {
         phase = "live";
         feed.subscribed = true;

@@ -583,7 +583,10 @@ async function loadDirectQuote(
  * with exact fractional raw amount and user-configured slippageBps.
  */
 export class MissingMintDecimals extends Error {
-  constructor() { super("Mint decimals unavailable. Cannot verify token quantities."); }
+  constructor(readonly reason: "unavailable" | "mismatch" = "unavailable") {
+    super(reason === "mismatch" ? "Provided decimals do not match the verified mint." :
+      "Mint decimals unavailable. Cannot verify token quantities.");
+  }
 }
 
 export async function fetchJupiterDirectSwapQuote(params: {
@@ -827,9 +830,10 @@ async function verifiedDecimals(mint: string, hint?: number) {
     registered === undefined ? await fetchSolanaMintOnChainIntel(mint).catch(() => null) : null;
   const decimals = rpc?.ok && rpc.mint === mint ? (rpc.isInitialized ? rpc.decimals : null) : registered;
   if (decimals == null || !Number.isInteger(decimals) || decimals < 0 || decimals > 18 ||
-      (registered !== undefined && registered !== decimals) || (hint !== undefined && hint !== decimals)) {
+      (registered !== undefined && registered !== decimals)) {
     throw new MissingMintDecimals();
   }
+  if (hint !== undefined && hint !== decimals) throw new MissingMintDecimals("mismatch");
   return decimals;
 }
 

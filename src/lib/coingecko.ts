@@ -37,7 +37,8 @@ interface OhlcvCacheEntry extends CacheEntry<OhlcvCandle[]> {
 const poolCache = new Map<string, CacheEntry<SolanaPool[]> & { observedAt: number }>();
 const MAX_SNAPSHOT_MS = 5 * 60_000;
 const ohlcvCache = new Map<string, OhlcvCacheEntry>();
-const tokenIntelCache = new Map<string, CacheEntry<TokenSafetyIntel>>();
+type TokenIntelEntry = CacheEntry<TokenSafetyIntel> & { verifiedSymbol: string | null };
+const tokenIntelCache = new Map<string, TokenIntelEntry>();
 
 const POOLS_TTL_MS = 60_000; // 60s cache
 const OHLCV_TTL_MS = 120_000; // 2m cache for 90d daily candles
@@ -850,15 +851,20 @@ export function fetchRawTokenInfo(mint: string) {
   return sharedRead(`/networks/solana/tokens/${encodeURIComponent(mint)}/info`);
 }
 
+// A caller's display label must never become shared identity or risk evidence.
+function displayTokenIntel(entry: TokenIntelEntry, fallbackSymbol: string): TokenSafetyIntel {
+  return { ...entry.data, symbol: entry.verifiedSymbol || fallbackSymbol || "" };
+}
+
 export async function fetchTokenSafetyAndTrades(
   mint: string,
   poolAddress: string,
-  fallbackSymbol = "TOKEN"
+  fallbackSymbol = ""
 ): Promise<TokenSafetyIntel> {
   const cacheKey = `${mint}::${poolAddress}`;
   const cached = tokenIntelCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
-    return cached.data;
+    return displayTokenIntel(cached, fallbackSymbol);
   }
 
   const [infoRes, tradesRes] = await Promise.allSettled([
@@ -867,8 +873,8 @@ export async function fetchTokenSafetyAndTrades(
   ]);
 
   let source: DataSource = "fallback";
-  let symbol = fallbackSymbol;
-  let name = fallbackSymbol;
+  let verifiedAttrSymbol: string | null = null;
+  let name = "";
   let imageUrl: string | null = null;
   let gtScore: number | null = null;
   let gtVerified = false;
@@ -884,8 +890,8 @@ export async function fetchTokenSafetyAndTrades(
     source = infoRes.value.source;
     const attr = (infoRes.value.json as RawTokenInfoPayload)?.data?.attributes;
     if (attr?.address === mint) {
-      symbol = attr.symbol || fallbackSymbol;
-      name = attr.name || symbol;
+      verifiedAttrSymbol = typeof attr.symbol === "string" ? attr.symbol.trim() || null : null;
+      name = attr.name || verifiedAttrSymbol || "";
       imageUrl = attr.image_url || null;
       const quality = tokenQuality(infoRes.value, mint);
       gtScore = quality?.score ?? null;
@@ -947,6 +953,11 @@ export async function fetchTokenSafetyAndTrades(
   const verdictReasons: string[] = [];
   let riskPoints = 0;
 
+  const impersonation = detectTokenImpersonation(verifiedAttrSymbol ?? "", mint);
+  const hasImpersonation = impersonation.isHomograph || impersonation.isFakeCanonical;
+  if (hasImpersonation) {
+    verdictReasons.push(impersonation.reasonEn || "Token impersonation detected");
+  }
   if (isHoneypot === true) {
     riskPoints += 5;
     verdictReasons.push("Honeypot flag triggered by CoinGecko on-chain scanner");
@@ -989,12 +1000,13 @@ export async function fetchTokenSafetyAndTrades(
 
   const needsReview = riskPoints >= 2 || top10HolderPct === null || top10HolderPct >= CONCENTRATION.elevated ||
     anomalousTradesCount > 0 || mintAuthority === null || freezeAuthority === null;
-  const verdict: TokenSafetyIntel["verdict"] = riskPoints >= 4 ? "High Risk" : needsReview ? "Caution" : "Clean";
+  const verdict: TokenSafetyIntel["verdict"] = hasImpersonation || riskPoints >= 4
+    ? "High Risk" : needsReview ? "Caution" : "Clean";
 
   const intel: TokenSafetyIntel = {
     mint,
     poolAddress,
-    symbol,
+    symbol: verifiedAttrSymbol ?? "",
     name,
     imageUrl,
     gtScore,
@@ -1015,15 +1027,14 @@ export async function fetchTokenSafetyAndTrades(
     source,
   };
 
-  if (source !== "fallback") {
-    setBoundedMap(tokenIntelCache, cacheKey, {
-      data: intel,
-      expiresAt: Date.now() + INTEL_TTL_MS,
-      source,
-    });
-  }
-
-  return intel;
+  const entry: TokenIntelEntry = {
+    data: intel,
+    verifiedSymbol: verifiedAttrSymbol,
+    expiresAt: Date.now() + INTEL_TTL_MS,
+    source,
+  };
+  if (source !== "fallback") setBoundedMap(tokenIntelCache, cacheKey, entry);
+  return displayTokenIntel(entry, fallbackSymbol);
 }
 
 export function clearCoinGeckoCachesForTest(): void {

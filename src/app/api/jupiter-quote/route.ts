@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { sanitizeUpstreamError } from "@/lib/error-sanitize";
 import { positiveAtoms } from "@/lib/swap-intent";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import {
@@ -17,6 +18,26 @@ function parseOptionalDecimals(raw: string | null): number | undefined {
 }
 
 export async function GET(request: NextRequest) {
+  try {
+    const response = await getQuote(request);
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  } catch (err) {
+    const headers = { "Cache-Control": "no-store" };
+    if (err instanceof MissingMintDecimals) {
+      return NextResponse.json(
+        { error: err.message },
+        { status: err.reason === "mismatch" ? 400 : 503, headers }
+      );
+    }
+    return NextResponse.json(
+      { error: sanitizeUpstreamError(err, "Jupiter quote unavailable", "Jupiter quote request timed out") },
+      { status: 502, headers }
+    );
+  }
+}
+
+async function getQuote(request: NextRequest) {
   const clientIp = getClientIp(request);
   const rl = checkRateLimit(`jupiter-quote:${clientIp}`, {
     limit: 120,
@@ -28,7 +49,6 @@ export async function GET(request: NextRequest) {
       {
         status: 429,
         headers: {
-          "Cache-Control": "no-store",
           "Retry-After": String(rl.retryAfterSec),
           "X-RateLimit-Remaining": "0",
         },
@@ -93,11 +113,7 @@ export async function GET(request: NextRequest) {
       slippageBps,
       poolReserveUsd,
       feeBps,
-    }).catch(err => {
-      if (err instanceof MissingMintDecimals) return null;
-      throw err;
     });
-    if (!bundle) return NextResponse.json({ error: "Mint decimals unavailable. Cannot verify quantities." }, { status: 503 });
 
     return NextResponse.json({
       quote: bundle.quote,
@@ -122,11 +138,7 @@ export async function GET(request: NextRequest) {
     poolReserveUsd,
     feeBps,
     slippageBps,
-  }).catch(err => {
-    if (err instanceof MissingMintDecimals) return null;
-    throw err;
   });
-  if (!bundle) return NextResponse.json({ error: "Mint decimals unavailable. Cannot verify quantities." }, { status: 503 });
 
   return NextResponse.json({
     quote: bundle.quote,

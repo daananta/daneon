@@ -12,10 +12,7 @@ import {
 import {
   buildExecutionFlowGraph,
 } from "@/lib/execution-graph";
-import {
-  buildLeverageLpCashflowFallbackSpec,
-  type GenUiAppSpec,
-} from "@/lib/genui-engine";
+import type { GenUiAppSpec } from "@/lib/genui-engine";
 import type { GatheredEvidence } from "@/lib/genui/types";
 import {
   compileStrategyIR,
@@ -78,57 +75,27 @@ const MOCK_NVDAX_POOL: SolanaPool = {
   isSolPaired: false,
 };
 
-function makeSpotLpGenUiSpec(): GenUiAppSpec {
-  return {
-    version: "1.0",
-    badge: "Spot + CLMM LP",
-    subtitle: "Split capital across Spot SOL and Orca Whirlpool CLMM LP",
-    inputs: [
-      {
-        key: "capitalUsd",
-        label: "Tổng vốn ($)",
-        kind: "slider",
-        min: 1_000,
-        max: 50_000,
-        step: 500,
-        defaultValue: 5_000,
-        unit: "$",
-      },
-      {
-        key: "spotWeightPct",
-        label: "Tỷ trọng Spot (%)",
-        kind: "slider",
-        min: 0,
-        max: 100,
-        step: 5,
-        defaultValue: 60,
-        unit: "%",
-      },
-      {
-        key: "rangePct",
-        label: "Biên độ LP ± (%)",
-        kind: "slider",
-        min: 5,
-        max: 50,
-        step: 5,
-        defaultValue: 15,
-        unit: "%",
-      },
+function makeSolStrategy(kind: "spot-lp" | "borrow"): GenUiAppSpec {
+  const ir = validateStrategyIR({
+    mode: "strategy",
+    locale: "vi",
+    capital: { amount: 5_000, denomination: "usd", symbol: "USDC" },
+    horizonDays: 30,
+    shockRange: { minPct: -30, maxPct: 40 },
+    wantsBacktest90d: false,
+    leverageAllowed: kind === "borrow",
+    legs: kind === "spot-lp" ? [
+      { id: "spot", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 60 } },
+      { id: "lp", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC",
+        lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 40 } },
+    ] : [
+      { id: "spot", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 100 } },
+      { id: "loan", kind: "borrow", protocol: "kamino", collateralLegId: "spot", borrowAsset: "USDC", ltvPct: 40 },
     ],
-    computed: [
-      { key: "spotCapitalUsd", formula: "capitalUsd * (spotWeightPct / 100)" },
-      { key: "lpCapitalUsd", formula: "capitalUsd * (max(100 - spotWeightPct, 0) / 100)" },
-    ],
-    widgets: [
-      {
-        type: "kpi-grid",
-        items: [
-          { label: "Vốn Spot", formula: "spotCapitalUsd", format: "usd" },
-          { label: "Vốn LP", formula: "lpCapitalUsd", format: "usd" },
-        ],
-      },
-    ],
-  };
+  }).ir!;
+  return compileStrategyIR(ir, {
+    pools: [MOCK_ORCA_SOL_POOL], primaryPool: MOCK_ORCA_SOL_POOL, risk: null, jupiter: null, volatility: null,
+  }).spec;
 }
 
 function makeGenUiNode(
@@ -156,7 +123,7 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
     const spotLpNode = makeGenUiNode(
       "node_genui_spotlp",
       "Spot + LP SOL/USDC",
-      makeSpotLpGenUiSpec(),
+      makeSolStrategy("spot-lp"),
       MOCK_ORCA_SOL_POOL,
     );
     const spotLpFlow = buildExecutionFlowFromGenUi({
@@ -244,8 +211,8 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
     // 4. Kamino Borrow / Leverage -> Audit + Jupiter Collateral + Kamino Lend
     const kaminoNode = makeGenUiNode(
       "node_genui_kamino",
-      "Kamino Borrow + LP",
-      buildLeverageLpCashflowFallbackSpec(MOCK_ORCA_SOL_POOL),
+      "Kamino Borrow",
+      makeSolStrategy("borrow"),
       MOCK_ORCA_SOL_POOL,
     );
     const kaminoFlow = buildExecutionFlowFromGenUi({
@@ -303,13 +270,13 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
   });
 
   it("dynamically recomputes step USD amounts and LP range when linked GenUI sliders change", () => {
-    const spec = makeSpotLpGenUiSpec();
+    const spec = makeSolStrategy("spot-lp");
     const initialNode = makeGenUiNode(
       "node_genui_live",
       "Spot + LP SOL",
       spec,
       MOCK_ORCA_SOL_POOL,
-      { capitalUsd: 5_000, spotWeightPct: 60, rangePct: 15 },
+      { capitalUsd: 5_000, w_spot: 60, rangePct: 15 },
     );
     const flow = buildExecutionFlowFromGenUi({
       genUiNode: initialNode,
@@ -328,6 +295,8 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
     expect(step3PrepBefore.amountUsd).toBeCloseTo(927.51, 0);
     expect(step4LpBefore).toEqual({
       amountUsd: 2_000,
+      subtitleVi: expect.stringContaining("±15%"),
+      subtitleEn: expect.stringContaining("±15%"),
       rangePct: 15,
       lowerRangePct: 15,
       upperRangePct: 15,
@@ -335,10 +304,10 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
       active: true,
     });
 
-    // Drag sliders: capitalUsd 5000 -> 10000, spotWeightPct 60 -> 40, rangePct 15 -> 25
+    // Drag sliders: capitalUsd 5000 -> 10000, w_spot 60 -> 40, rangePct 15 -> 25
     const updatedNode: WhiteboardNodeItem = {
       ...initialNode,
-      genUiValues: { capitalUsd: 10_000, spotWeightPct: 40, rangePct: 25 },
+      genUiValues: { capitalUsd: 10_000, w_spot: 40, rangePct: 25 },
     };
     const step2After = resolveLiveStepMetrics(flow.steps[1], updatedNode, MOCK_ORCA_SOL_POOL);
     const step3PrepAfter = resolveLiveStepMetrics(flow.steps[2], updatedNode, MOCK_ORCA_SOL_POOL);
@@ -348,6 +317,8 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
     expect(step3PrepAfter.amountUsd).toBeCloseTo(2_644.63, 0);
     expect(step4LpAfter).toEqual({
       amountUsd: 6_000,
+      subtitleVi: expect.stringContaining("±25%"),
+      subtitleEn: expect.stringContaining("±25%"),
       rangePct: 25,
       lowerRangePct: 25,
       upperRangePct: 25,
@@ -374,7 +345,7 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
     const genUiNode = makeGenUiNode(
       "node_spot_lp_unified",
       "Spot + LP SOL/USDC",
-      makeSpotLpGenUiSpec(),
+      makeSolStrategy("spot-lp"),
       MOCK_ORCA_SOL_POOL,
     );
     const embeddedFlow = buildExecutionFlowFromGenUi({

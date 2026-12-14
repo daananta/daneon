@@ -60,17 +60,29 @@ export function reconstructEvidenceFromSpec(spec: GenUiAppSpec): GatheredEvidenc
 /** Reapply only explicit display preferences, never copy formulas or steps. */
 export function preservePresentation(spec: GenUiAppSpec, previous: GenUiAppSpec) {
   if (!spec.strategySource || !previous.strategySource) return spec;
-  const { inputLabels, scenarioRows } = previous.strategySource;
+  const { inputLabels, scenarioRows, widgetTitles, chartRange } = previous.strategySource;
   if (inputLabels) {
     spec.strategySource.inputLabels = inputLabels;
     for (const input of spec.inputs) {
       if (Object.hasOwn(inputLabels, input.key)) input.label = inputLabels[input.key];
     }
   }
-  if (scenarioRows) {
-    spec.strategySource.scenarioRows = scenarioRows;
-    for (const w of spec.widgets) {
-      if (w.type === "scenario-table" && Object.hasOwn(scenarioRows, w.rowVar)) w.rowValues = scenarioRows[w.rowVar];
+  if (scenarioRows) spec.strategySource.scenarioRows = scenarioRows;
+  if (widgetTitles) spec.strategySource.widgetTitles = widgetTitles;
+  if (chartRange) spec.strategySource.chartRange = chartRange;
+  for (const [idx, w] of spec.widgets.entries()) {
+    if (w.type === "scenario-table" && scenarioRows && Object.hasOwn(scenarioRows, w.rowVar)) {
+      w.rowValues = scenarioRows[w.rowVar];
+    }
+    const key = String(idx);
+    if (widgetTitles && Object.hasOwn(widgetTitles, key) && "title" in w) {
+      w.title = widgetTitles[key];
+    }
+    if (w.type === "chart" && chartRange && Object.hasOwn(chartRange, key)) {
+      w.xMin = chartRange[key].xMin;
+      w.xMax = chartRange[key].xMax;
+      delete w.xMinFormula;
+      delete w.xMaxFormula;
     }
   }
   return spec;

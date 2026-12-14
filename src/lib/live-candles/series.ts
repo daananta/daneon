@@ -11,6 +11,7 @@ export function isChartTimeframe(value: string): value is ChartTimeframe {
 export type StreamStop = "budget" | "capacity" | "unavailable" | "disabled";
 export type CandleEvent =
   | { type: "subscribed" | "heartbeat" }
+  | { type: "lease-end" }
   | { type: "snapshot"; reason: StreamStop }
   | { type: "candles"; pool: string; tf: ChartTimeframe; bars: TerminalCandle[] };
 

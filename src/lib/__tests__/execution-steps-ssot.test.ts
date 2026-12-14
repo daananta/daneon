@@ -1,4 +1,4 @@
-import { PAXG_POOL as priceOfGold } from "./helpers/pbt-strategy-ir-arbs";
+import { JUP_POOL, PAXG_POOL as priceOfGold } from "./helpers/pbt-strategy-ir-arbs";
 import { describe, expect, it } from "vitest";
 import {
   buildExecutionFlowFromGenUi,
@@ -26,6 +26,9 @@ import type { SolanaPool } from "@/lib/types";
 import { DEFAULT_NODE_PARAMS, type WhiteboardNodeItem } from "@/whiteboard/types";
 
 const MOCK_SOL_POOL: SolanaPool = {
+  observation: { source: "coingecko-pro", observedAt: Date.now() },
+  clmmObservation: { source: "solana-rpc", venue: "orca", slot: 100, observedAt: Date.now(),
+    address: "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE", baseMint: SOL_MINT, quoteMint: USDC_MINT },
   address: "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
   name: "SOL / USDC",
   baseSymbol: "SOL",
@@ -52,154 +55,48 @@ const MOCK_SOL_POOL: SolanaPool = {
 };
 
 function makeSpotLpPaxgSpec(): GenUiAppSpec {
-  return {
-    version: "1.0",
-    badge: "SOL Spot + Orca LP + PAXG",
-    subtitle: "3-leg portfolio allocation with exact V3 CLMM prep swap",
-    inputs: [
-      { key: "capitalUsd", label: "Tổng vốn ($)", kind: "slider", min: 500, max: 50_000, step: 500, defaultValue: 5_000, unit: "$" },
-      { key: "spotWeightPct", label: "Spot SOL (%)", kind: "slider", min: 0, max: 100, step: 5, defaultValue: 50, unit: "%" },
-      { key: "lpWeightPct", label: "LP Orca (%)", kind: "slider", min: 0, max: 100, step: 5, defaultValue: 30, unit: "%" },
-      { key: "lowerRangePct", label: "Biên dưới -(%)", kind: "slider", min: 5, max: 50, step: 5, defaultValue: 15, unit: "%" },
-      { key: "upperRangePct", label: "Biên trên +(%)", kind: "slider", min: 5, max: 80, step: 5, defaultValue: 25, unit: "%" },
+  const ir = validateStrategyIR({
+    mode: "strategy",
+    locale: "vi",
+    capital: { amount: 5_000, denomination: "usd", symbol: "USDC" },
+    horizonDays: 30,
+    shockRange: { minPct: -30, maxPct: 40 },
+    wantsBacktest90d: false,
+    leverageAllowed: false,
+    legs: [
+      { id: "spot_sol", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 50 } },
+      { id: "lp_orca", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC",
+        lowerPct: 15, upperPct: 25, funding: { source: "wallet", weightPct: 30 } },
+      { id: "spot_paxg", kind: "spot", asset: "PAXG", funding: { source: "wallet", weightPct: 20 } },
     ],
-    computed: [
-      { key: "wSum", formula: "max(spotWeightPct + lpWeightPct, 100)" },
-      { key: "effSpotPct", formula: "safeDiv(spotWeightPct * 100, wSum)" },
-      { key: "effLpPct", formula: "safeDiv(lpWeightPct * 100, wSum)" },
-      { key: "effPaxgPct", formula: "max(0, 100 - effSpotPct - effLpPct)" },
-      { key: "spotUsd", formula: "capitalUsd * (effSpotPct / 100)" },
-      { key: "lpCapitalUsd", formula: "capitalUsd * (effLpPct / 100)" },
-      { key: "paxgUsd", formula: "capitalUsd * (effPaxgPct / 100)" },
-      {
-        key: "lpBaseWeight",
-        formula:
-          "safeDiv(1 - safeDiv(1, sqrt(1 + upperRangePct / 100)), max((1 - safeDiv(1, sqrt(1 + upperRangePct / 100))) + (1 - sqrt(max(1 - lowerRangePct / 100, 0.05))), 0.0001))",
-      },
-      { key: "lpBaseUsd", formula: "lpCapitalUsd * lpBaseWeight" },
-    ],
-    widgets: [
-      {
-        type: "kpi-grid",
-        title: "Phân bổ 3 nhánh",
-        items: [
-          { label: "Spot SOL", formula: "spotUsd", format: "usd" },
-          { label: "LP Orca", formula: "lpCapitalUsd", format: "usd" },
-          { label: "Vàng PAXG", formula: "paxgUsd", format: "usd" },
-        ],
-      },
-    ],
-    executionSteps: [
-      {
-        id: "step_spot_sol",
-        protocol: "jupiter",
-        action: "swap",
-        title: "Mua Spot SOL qua Jupiter",
-        inputSymbol: "USDC",
-        outputSymbol: "SOL",
-        amountFormula: "spotUsd",
-        conditionFormula: "spotUsd >= 1",
-      },
-      {
-        id: "step_lp_prep",
-        protocol: "jupiter",
-        action: "swap",
-        title: "Mua SOL chuẩn bị cho nhánh LP Orca",
-        inputSymbol: "USDC",
-        outputSymbol: "SOL",
-        amountFormula: "lpBaseUsd",
-        conditionFormula: "lpBaseUsd >= 1",
-        feedsLpStepId: "step_lp_orca",
-      },
-      {
-        id: "step_lp_orca",
-        protocol: "orca",
-        action: "lp",
-        title: "Nạp CLMM LP SOL/USDC trên Orca",
-        inputSymbol: "USDC",
-        outputSymbol: "SOL",
-        amountFormula: "lpCapitalUsd",
-        rangeLowFormula: "lowerRangePct",
-        rangeHighFormula: "upperRangePct",
-        conditionFormula: "lpCapitalUsd >= 1",
-      },
-      {
-        id: "step_paxg_hedge",
-        protocol: "jupiter",
-        action: "swap",
-        title: "Mua Vàng PAXG phòng thủ",
-        inputSymbol: "USDC",
-        outputSymbol: "PAXG",
-        amountFormula: "paxgUsd",
-        conditionFormula: "paxgUsd >= 1",
-      },
-    ],
-  };
+  }).ir!;
+  return compileStrategyIR(ir, {
+    pools: [MOCK_SOL_POOL, priceOfGold], primaryPool: MOCK_SOL_POOL, risk: null, jupiter: null, volatility: null,
+  }).spec;
 }
 
 function makeJupNvdaxUsdcSpec(): GenUiAppSpec {
-  return {
-    version: "1.0",
-    badge: "JUP + NVDAx + USDC Reserve",
-    subtitle: "Multi-asset allocation with cash reserve leg",
-    inputs: [
-      { key: "capitalUsd", label: "Tổng vốn ($)", kind: "slider", min: 500, max: 50_000, step: 500, defaultValue: 4_000, unit: "$" },
-      { key: "jupPct", label: "Tỷ trọng JUP (%)", kind: "slider", min: 0, max: 100, step: 5, defaultValue: 40, unit: "%" },
-      { key: "nvdaxPct", label: "Tỷ trọng NVDAx (%)", kind: "slider", min: 0, max: 100, step: 5, defaultValue: 40, unit: "%" },
-    ],
-    computed: [
-      { key: "wSum", formula: "max(jupPct + nvdaxPct, 100)" },
-      { key: "effJupPct", formula: "safeDiv(jupPct * 100, wSum)" },
-      { key: "effNvdaxPct", formula: "safeDiv(nvdaxPct * 100, wSum)" },
-      { key: "usdcReservePct", formula: "max(0, 100 - effJupPct - effNvdaxPct)" },
-      { key: "jupUsd", formula: "capitalUsd * (effJupPct / 100)" },
-      { key: "nvdaxUsd", formula: "capitalUsd * (effNvdaxPct / 100)" },
-      { key: "usdcReserveUsd", formula: "capitalUsd * (usdcReservePct / 100)" },
-    ],
-    widgets: [
-      {
-        type: "kpi-grid",
-        title: "Phân bổ JUP / NVDAx / USDC",
-        items: [
-          { label: "JUP", formula: "jupUsd", format: "usd" },
-          { label: "NVDAx", formula: "nvdaxUsd", format: "usd" },
-          { label: "Tiền mặt USDC", formula: "usdcReserveUsd", format: "usd" },
-        ],
-      },
-    ],
-    executionSteps: [
-      {
-        id: "step_buy_jup",
-        protocol: "jupiter",
-        action: "swap",
-        title: "Mua JUP qua Jupiter",
-        inputSymbol: "USDC",
-        outputSymbol: "JUP",
-        amountFormula: "jupUsd",
-        conditionFormula: "jupUsd >= 1",
-      },
-      {
-        id: "step_buy_nvdax",
-        protocol: "jupiter",
-        action: "swap",
-        title: "Mua cổ phiếu NVDAx qua Jupiter",
-        inputSymbol: "USDC",
-        outputSymbol: "NVDAx",
-        amountFormula: "nvdaxUsd",
-        conditionFormula: "nvdaxUsd >= 1",
-      },
-      {
-        id: "step_usdc_reserve",
-        protocol: "reserve",
-        action: "hold",
-        title: "Giữ tiền mặt USDC phòng thủ",
-        inputSymbol: "USDC",
-        outputSymbol: "USDC",
-        amountFormula: "usdcReserveUsd",
-        conditionFormula: "usdcReserveUsd >= 1",
-      },
-    ],
+  const nvdax: SolanaPool = {
+    ...JUP_POOL, address: "pool_nvdax_usdc", name: "NVDAx / USDC",
+    baseMint: NVDAX_SOLANA_MINT, baseSymbol: "NVDAx", priceUsd: 135,
   };
+  const ir = validateStrategyIR({
+    mode: "strategy",
+    locale: "vi",
+    capital: { amount: 4_000, denomination: "usd", symbol: "USDC" },
+    horizonDays: 30,
+    shockRange: { minPct: -30, maxPct: 40 },
+    wantsBacktest90d: false,
+    leverageAllowed: false,
+    legs: [
+      { id: "jup", kind: "spot", asset: "JUP", funding: { source: "wallet", weightPct: 40 } },
+      { id: "nvdax", kind: "spot", asset: "NVDAx", funding: { source: "wallet", weightPct: 40 } },
+      { id: "cash", kind: "reserve", asset: "USDC", funding: { source: "wallet", weightPct: 20 } },
+    ],
+  }).ir!;
+  return compileStrategyIR(ir, {
+    pools: [JUP_POOL, nvdax], primaryPool: JUP_POOL, risk: null, jupiter: null, volatility: null,
+  }).spec;
 }
 
 describe("Single Source of Truth: GenUiAppSpec.executionSteps", () => {
@@ -261,10 +158,10 @@ describe("Single Source of Truth: GenUiAppSpec.executionSteps", () => {
     }));
     expect(computePipelineTotalUsdcRequired(resolved)).toBe(5_000);
 
-    // Dragging LP slider to 0% automatically hides BOTH LP prep & LP deposit steps via conditionFormula!
+    // Setting LP allocation to 0% hides both the prep swap and the deposit.
     const zeroLpNode: WhiteboardNodeItem = {
       ...node,
-      genUiValues: { capitalUsd: 8_000, spotWeightPct: 75, lpWeightPct: 0 },
+      genUiValues: { capitalUsd: 8_000, w_spot_sol: 75, w_lp_orca: 0 },
     };
     const resolvedZeroLp = flow.steps.map((step) => ({
       step,
@@ -279,11 +176,11 @@ describe("Single Source of Truth: GenUiAppSpec.executionSteps", () => {
 
   it("evaluates an entirely different 40/40/20 JUP + NVDAx + USDC Reserve strategy cleanly", () => {
     const spec = makeJupNvdaxUsdcSpec();
-    const audit = verifyGenUiSpecMath(spec, MOCK_SOL_POOL);
+    const audit = verifyGenUiSpecMath(spec, JUP_POOL);
     expect(audit.verified).toBe(true);
     expect(audit.issues).toEqual([]);
 
-    const evaluated = evaluateGenUiApp(spec, undefined, buildGenUiMarketContext(MOCK_SOL_POOL));
+    const evaluated = evaluateGenUiApp(spec, undefined, buildGenUiMarketContext(JUP_POOL));
     expect(evaluated.executionSteps.map((s) => [s.outputSymbol, s.amountUsd, s.protocol, s.active])).toEqual([
       ["JUP", 1_600, "jupiter", true],
       ["NVDAx", 1_600, "jupiter", true],
@@ -294,14 +191,14 @@ describe("Single Source of Truth: GenUiAppSpec.executionSteps", () => {
       id: "node_ssot_2",
       kind: "genui-app",
       title: "JUP + NVDAx + USDC",
-      poolAddress: MOCK_SOL_POOL.address,
+      poolAddress: JUP_POOL.address,
       collapsed: false,
       expanded: true,
       params: { ...DEFAULT_NODE_PARAMS, capitalUsd: 4_000 },
       genUiApp: spec,
       genUiValues: {},
     };
-    const flow = buildExecutionFlowFromGenUi({ genUiNode: node, pool: MOCK_SOL_POOL });
+    const flow = buildExecutionFlowFromGenUi({ genUiNode: node, pool: JUP_POOL });
     expect(flow.steps.map((s) => [s.protocol, s.outputSymbol, s.amountUsd])).toEqual([
       ["solana-audit", "JUP", 4_000],
       ["jupiter", "JUP", 1_600],

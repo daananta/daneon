@@ -1,3 +1,4 @@
+import { sanitizeUpstreamError } from "@/lib/error-sanitize";
 import { fetchWithJupiterKey } from "@/lib/jupiter-gateway";
 import { NextRequest, NextResponse } from "next/server";
 import { PublicKey } from "@solana/web3.js";
@@ -37,6 +38,7 @@ const JUPITER_SWAP_URL = "https://api.jup.ag/swap/v1/swap";
 const REQUEST_TIMEOUT_MS = 8_000;
 const TOKEN_SYMBOL_TIMEOUT_MS = 2_500;
 const TOKEN_SYMBOL_CACHE_TTL_MS = 5 * 60_000;
+const MISSING_SYMBOL_TTL_MS = 15_000;
 const MAX_SWAP_BODY_BYTES = 32_768;
 
 const tokenSymbolCache = new Map<
@@ -116,34 +118,7 @@ async function fetchWithTimeout(
 }
 
 function sanitizeSwapErrorMessage(raw: unknown, fallback: string): string {
-  const msg =
-    raw instanceof Error
-      ? raw.message
-      : typeof raw === "string"
-        ? raw
-        : "";
-  if (!msg) return fallback;
-  const firstLine = msg.split(/\r?\n/)[0]?.trim() ?? "";
-  if (!firstLine) return fallback;
-  if (/this operation was aborted|the operation was aborted|aborterror|timeout(?:error)?|timed?\s*out/i.test(firstLine)) {
-    return "Jupiter swap request timed out";
-  }
-  const scrubbed = firstLine
-    .replace(/https?:\/\/[^\s"'<>]+/gi, (match) => {
-      try {
-        return new URL(match).hostname;
-      } catch {
-        return "[upstream]";
-      }
-    })
-    .replace(/wss?:\/\/[^\s"'<>]+/gi, "[ws-upstream]")
-    .replace(
-      /(api[-_]?key|token|secret|auth|password)\s*[=:]\s*[^\s&;,]+/gi,
-      "$1=[redacted]"
-    )
-    .trim();
-  if (!scrubbed) return fallback;
-  return scrubbed.length > 200 ? `${scrubbed.slice(0, 197)}...` : scrubbed;
+  return sanitizeUpstreamError(raw, fallback, "Jupiter swap request timed out");
 }
 
 async function resolveOnChainTokenSymbol(mint: string): Promise<string | null> {
@@ -174,14 +149,13 @@ async function resolveOnChainTokenSymbol(mint: string): Promise<string | null> {
         TOKEN_SYMBOL_TIMEOUT_MS
       );
       if (!res.ok) continue;
-      const json = (await res.json()) as {
-        data?: { attributes?: { symbol?: string | null } };
-      };
-      const rawSym = json?.data?.attributes?.symbol;
-      const cleanSym =
-        typeof rawSym === "string" && rawSym.trim().length > 0
-          ? rawSym.trim().slice(0, 32)
-          : null;
+      const json = (await res.json().catch(() => null)) as {
+        data?: { attributes?: { address?: string; symbol?: string | null } };
+      } | null;
+      const attrs = json?.data?.attributes;
+      if (attrs?.address !== mint || typeof attrs.symbol !== "string") continue;
+      const cleanSym = attrs.symbol.trim().slice(0, 32);
+      if (!cleanSym) continue;
       setBoundedMap(
         tokenSymbolCache,
         mint,
@@ -194,6 +168,10 @@ async function resolveOnChainTokenSymbol(mint: string): Promise<string | null> {
     }
   }
 
+  // A concurrent lookup may have verified the same mint while we waited for fallback.
+  const latest = tokenSymbolCache.get(mint);
+  if (latest && latest.expiresAt > Date.now()) return latest.symbol;
+  setBoundedMap(tokenSymbolCache, mint, { symbol: null, expiresAt: Date.now() + MISSING_SYMBOL_TTL_MS }, 200);
   return null;
 }
 
@@ -317,13 +295,14 @@ export async function POST(request: NextRequest) {
       headers: { Accept: "application/json" },
     });
 
-    const quoteJson = (await quoteRes.json()) as RawJupiterQuote;
+    const quoteJson = (await quoteRes.json().catch(() => null)) as RawJupiterQuote | null;
     if (!quoteRes.ok || !quoteJson?.outAmount) {
       return NextResponse.json(
         {
-          error:
-            quoteJson?.error ||
-            `Jupiter quote unavailable (HTTP ${quoteRes.status})`,
+          error: sanitizeSwapErrorMessage(
+            quoteJson?.error,
+            `Jupiter quote unavailable (HTTP ${quoteRes.status})`
+          ),
         },
         { status: 502, headers: NO_STORE_HEADERS }
       );
@@ -478,13 +457,14 @@ export async function POST(request: NextRequest) {
       }),
     });
 
-    const swapJson = (await swapRes.json()) as RawJupiterSwapResponse;
+    const swapJson = (await swapRes.json().catch(() => null)) as RawJupiterSwapResponse | null;
     if (!swapRes.ok || typeof swapJson?.swapTransaction !== "string") {
       return NextResponse.json(
         {
-          error:
-            swapJson?.error ||
-            `Jupiter swap transaction build failed (HTTP ${swapRes.status})`,
+          error: sanitizeSwapErrorMessage(
+            swapJson?.error,
+            `Jupiter swap transaction build failed (HTTP ${swapRes.status})`
+          ),
         },
         { status: 502, headers: NO_STORE_HEADERS }
       );
@@ -554,9 +534,10 @@ export async function POST(request: NextRequest) {
     ) {
       return NextResponse.json(
         {
-          error:
-            simulation.errSummary ||
-            "Exact-transaction Mainnet preflight simulation failed — wallet signing blocked.",
+          error: sanitizeSwapErrorMessage(
+            simulation.errSummary,
+            "Exact-transaction Mainnet preflight simulation failed — wallet signing blocked."
+          ),
           code: "SIMULATION_FAILED",
           simulation,
           outAmount: String(quoteJson.outAmount),

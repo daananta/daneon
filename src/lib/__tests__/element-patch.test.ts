@@ -135,8 +135,8 @@ describe("Inspect-to-Edit element-patch engine", () => {
     ).toBe(false);
   });
 
-  it("patches slider bounds, chart X bounds, KPI labels, and execution step DEX in 0ms", () => {
-    const spec = makeTestClmmSpec(SOL_POOL);
+  it("escalates v2 slider changes and preserves the source for chart and LP venue edits", () => {
+    const spec = { ...makeTestClmmSpec(SOL_POOL), specId: "sim_lp" };
 
     const capInput = spec.inputs[0];
     const inputTarget: PinnedGenUiTarget = {
@@ -154,10 +154,7 @@ describe("Inspect-to-Edit element-patch engine", () => {
       SOL_POOL,
       true,
     );
-    expect(doubled.applied).toBe(true);
-    if (doubled.applied) {
-      expect(doubled.nextSpec.inputs[0].max).toBe(capInput.max * 2);
-    }
+    expect(doubled).toEqual({ applied: false });
 
     const chartIdx = spec.widgets.findIndex((w) => w.type === "chart");
     const chartTarget: PinnedGenUiTarget = {
@@ -177,6 +174,10 @@ describe("Inspect-to-Edit element-patch engine", () => {
     );
     expect(expandedChart.applied).toBe(true);
     if (expandedChart.applied) {
+      expect(expandedChart.nextSpec.strategySource).toEqual({
+        ...spec.strategySource,
+        chartRange: { [chartIdx]: { xMin: -70, xMax: 70 } },
+      });
       const ch = expandedChart.nextSpec.widgets[chartIdx];
       expect(ch.type === "chart" ? ch.xMin : 0).toBe(-70);
       expect(ch.type === "chart" ? ch.xMax : 0).toBe(70);
@@ -204,6 +205,10 @@ describe("Inspect-to-Edit element-patch engine", () => {
       if (dexSwitched.applied) {
         const updatedStep = dexSwitched.nextSpec.executionSteps?.find((s) => s.id === lpStep.id);
         expect(updatedStep?.protocol).toBe("raydium");
+        expect(dexSwitched.nextSpec.specId).toBe(spec.specId);
+        expect(dexSwitched.nextSpec.strategySource).toMatchObject({
+          planVersion: 2, ir: { legs: [{ kind: "clmm-lp", dex: "raydium" }] },
+        });
       }
     }
 
@@ -212,6 +217,7 @@ describe("Inspect-to-Edit element-patch engine", () => {
     expect(ctx.nodeId).toBe("node_genui_1");
     expect(ctx.inputKey).toBe(capInput.key);
     expect(buildPinnedElementEditPrompt(inputTarget, "Đổi bước nhảy 100", true)).toContain("Thanh trượt");
-    expect(getQuickCommentSuggestions(inputTarget, true).length).toBeGreaterThanOrEqual(2);
+    expect(getQuickCommentSuggestions(inputTarget, true)).toEqual(["Đổi tên thành Vốn đầu tư", "Rút gọn nhãn"]);
+    expect(getQuickCommentSuggestions(inputTarget, false)).toEqual(["Rename to Capital", "Shorten label"]);
   });
 });

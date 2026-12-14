@@ -1,3 +1,4 @@
+import { sanitizeUpstreamError } from "@/lib/error-sanitize";
 import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
 import { NextRequest, NextResponse } from "next/server";
 import {
@@ -97,6 +98,7 @@ interface CacheEntry {
   expiresAt: number;
 }
 
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 const CACHE_TTL_MS = 30_000;
 const FETCH_TIMEOUT_MS = 7_500;
 const COIN_TIMEOUT_MS = 4_500;
@@ -1104,7 +1106,7 @@ export async function GET(request: NextRequest) {
       {
         status: 429,
         headers: {
-          "Cache-Control": "no-store",
+          ...NO_STORE_HEADERS,
           "Retry-After": String(rl.retryAfterSec),
           "X-RateLimit-Remaining": "0",
         },
@@ -1120,25 +1122,25 @@ export async function GET(request: NextRequest) {
   if (!poolParam && !mintParam && !symbolParam) {
     return NextResponse.json(
       { error: "At least one of pool, mint, or symbol is required" },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
   if (poolParam && !isValidSolanaPubkey(poolParam)) {
     return NextResponse.json(
       { error: "pool query parameter must be a valid Solana address" },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
   if (mintParam && !isValidSolanaPubkey(mintParam)) {
     return NextResponse.json(
       { error: "mint query parameter must be a valid Solana address" },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
   if (symbolParam.length > 24) {
     return NextResponse.json(
       { error: "symbol query parameter must be at most 24 characters" },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -1169,9 +1171,10 @@ export async function GET(request: NextRequest) {
       headers: { "Cache-Control": "public, s-maxage=20, stale-while-revalidate=40" },
     });
   } catch (err) {
-    const message =
-      err instanceof Error ? err.message : "Failed to compute cross-tab intel";
-    return NextResponse.json({ error: message }, { status: 502 });
+    return NextResponse.json(
+      { error: sanitizeUpstreamError(err, "Failed to compute cross-tab intel") },
+      { status: 502, headers: NO_STORE_HEADERS }
+    );
   } finally {
     if (isOwner && inFlightRequests.get(cacheKey) === promise) {
       inFlightRequests.delete(cacheKey);

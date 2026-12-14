@@ -1,3 +1,4 @@
+import { sanitizeUpstreamError } from "@/lib/error-sanitize";
 import { NextRequest, NextResponse } from "next/server";
 import { fetchSolanaPools, getCoinGeckoModeLabel } from "@/lib/coingecko";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
@@ -39,14 +40,14 @@ export async function GET(request: NextRequest) {
       preset,
       source,
       stale: isStale,
-      ...(error ? { error } : {}),
+      ...(error ? { error: sanitizeUpstreamError(error) } : {}),
       apiMode,
       fetchedAt: fetchedAt ?? null,
     },
     {
       headers: {
         "Cache-Control":
-          isStale || pools.length === 0
+          error || isStale || pools.length === 0
             ? "no-store"
             : "public, max-age=0, s-maxage=10, must-revalidate",
       },

@@ -1,3 +1,4 @@
+import { sanitizeUpstreamError } from "@/lib/error-sanitize";
 import { supportsLargestAccounts } from "../market-risk/mint-rpc";
 import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
 import { fetchWithJupiterKey } from "@/lib/jupiter-gateway";
@@ -139,43 +140,8 @@ export function pairKey(mintA: string, mintB: string): string {
   return mintA < mintB ? `${mintA}:${mintB}` : `${mintB}:${mintA}`;
 }
 
-export function sanitizeProtocolTxError(
-  raw: unknown,
-  fallback: string
-): string {
-  const msg =
-    raw instanceof Error
-      ? raw.message
-      : typeof raw === "string"
-        ? raw
-        : "";
-  if (!msg) return fallback;
-  const firstLine = msg.split(/\r?\n/)[0]?.trim() ?? "";
-  if (!firstLine) return fallback;
-  if (
-    /this operation was aborted|the operation was aborted|aborterror|timeout(?:error)?|timed?\s*out/i.test(
-      firstLine
-    )
-  ) {
-    return "Solana Mainnet RPC request timed out";
-  }
-  const scrubbed = firstLine
-    .replace(/https?:\/\/[^\s"'<>]+/gi, (match) => {
-      try {
-        return new URL(match).hostname;
-      } catch {
-        return "[rpc-endpoint]";
-      }
-    })
-    .replace(/wss?:\/\/[^\s"'<>]+/gi, "[ws-endpoint]")
-    .replace(
-      /(api[-_]?key|token|secret|auth|password)\s*[=:]\s*[^\s&;,]+/gi,
-      "$1=[redacted]"
-    )
-    .replace(/\bat\s+\S+\s+\([^)]+\)/g, "")
-    .trim();
-  if (!scrubbed) return fallback;
-  return scrubbed.length > 220 ? `${scrubbed.slice(0, 217)}...` : scrubbed;
+export function sanitizeProtocolTxError(raw: unknown, fallback: string): string {
+  return sanitizeUpstreamError(raw, fallback, "Solana Mainnet RPC request timed out");
 }
 
 export function getPrimaryRpcCandidates(): string[] {
@@ -405,7 +371,7 @@ export async function simulateVersionedTxBase64(params: {
         }
         return {
           ok: false,
-          rpcErr: json.error,
+          rpcErr: { code: typeof json.error.code === "number" ? json.error.code : undefined, message: lastErr },
           errSummary: lastErr,
           slot: null,
           unitsConsumed: null,
