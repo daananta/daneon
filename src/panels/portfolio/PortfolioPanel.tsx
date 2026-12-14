@@ -4,10 +4,8 @@ import { describeDemoReceipt } from "@/lib/demo/receipt";
 
 import { hasUsdcFill, receiptMismatch } from "@/lib/swap-confirmation";
 import { exportOrdersCsv } from "@/lib/orders-csv";
-import { canSignMainnet } from "@/lib/execution-policy";
 
 import { Fragment, useMemo, useRef, useState } from "react";
-import { VersionedTransaction } from "@solana/web3.js";
 import {
   AlertTriangle,
   ArrowRight,
@@ -51,7 +49,6 @@ import { verifiedSimulationOutput, type JupiterSimulateResponse } from "@/lib/ju
 import { matchesExactIn } from "@/lib/swap-intent";
 import { exactAmountUi, uiAmountToRawString } from "@/lib/swap-utils";
 import {
-  PORTFOLIO_SOL_MINT,
   PORTFOLIO_USDC_MINT,
   buildDemoPortfolioAnalytics,
   buildLivePortfolioAnalytics,
@@ -221,24 +218,11 @@ function formatLiveOrderStatus(
   return isVi ? "Đang xác nhận" : "Confirming";
 }
 
-const LIVE_CONFIRM_MAX_ATTEMPTS = 15;
-const LIVE_CONFIRM_POLL_INTERVAL_MS = 2_000;
-const HIGH_PRICE_IMPACT_CONFIRM_PCT = 3;
-
-function createLivePortfolioTradeMeta(): { id: string; timestamp: string } {
-  const now = Date.now();
-  return {
-    id: `live_portfolio_sell_${now.toString(36)}`,
-    timestamp: new Date(now).toISOString(),
-  };
-}
-
 export function PortfolioPanel({
   pools,
   walletAddress,
   walletName,
   walletMode = null,
-  walletProvider = null,
   walletPortfolio,
   onOpenWalletConnect,
   onOpenPoolChart,
@@ -254,19 +238,26 @@ export function PortfolioPanel({
   const requestFocusNode = useWorkbenchStore((s) => s.requestFocusNode);
   const closeStrategyRun = useWorkbenchStore((s) => s.closeStrategyRun);
   const removeStrategyRun = useWorkbenchStore((s) => s.removeStrategyRun);
+  // All run edits share one storage snapshot. Acquire before the first await.
+  const editRunInFlight = useRef(false);
+  const [editingRun, setEditingRun] = useState(false);
   async function editRun(action: "close" | "remove", id: string) {
-    const saved = await (action === "close" ? closeStrategyRun(id) : removeStrategyRun(id));
-    if (!saved) toast.error(t("Chưa lưu thay đổi. Hãy tải lại danh sách chiến lược.",
-      "Changes were not saved. Reload the strategy list."));
+    if (editRunInFlight.current) return;
+    editRunInFlight.current = true;
+    setEditingRun(true);
+    try {
+      const saved = await (action === "close" ? closeStrategyRun(id) : removeStrategyRun(id));
+      if (!saved) toast.error(t("Chưa lưu thay đổi. Hãy tải lại danh sách chiến lược.",
+        "Changes were not saved. Reload the strategy list."));
+    } finally {
+      editRunInFlight.current = false;
+      setEditingRun(false);
+    }
   }
   const setPaperWallet = useWorkbenchStore((s) => s.setPaperWallet);
-  const recordLiveTrade = useWorkbenchStore((s) => s.recordLiveTrade);
-  const requestWalletRefresh = useWorkbenchStore((s) => s.requestWalletRefresh);
 
   const demoSellPending = useRef(false);
   const [sellingMint, setSellingMint] = useState<string | null>(null);
-  const [rebalancingLive, setRebalancingLive] = useState(false);
-  const [showLiveRebalanceBar, setShowLiveRebalanceBar] = useState(false);
   const [expandedAssetKey, setExpandedAssetKey] = useState<string | null>(null);
   const [expandedStrategyId, setExpandedStrategyId] = useState<string | null>(null);
   const [expandedTradeId, setExpandedTradeId] = useState<string | null>(null);
@@ -411,7 +402,7 @@ export function PortfolioPanel({
       string,
       { address: string; reserveUsd: number }
     >();
-    for (const p of pools) {
+    for (const p of poolsByAddress.values()) {
       if (!p.baseMint || !p.address || p.suspiciousFlags?.length) continue;
       const reserveUsd = Number.isFinite(p.reserveUsd) ? p.reserveUsd : 0;
       const cur = best.get(p.baseMint);
@@ -424,7 +415,7 @@ export function PortfolioPanel({
       map[mint] = entry.address;
     }
     return map;
-  }, [pools]);
+  }, [poolsByAddress]);
 
   // Subscribe to live-tick-hub for ALL held tokens (Demo + Live) & tracked strategy reference pools so prices & PnL tick live!
   const liveEntries = useMemo(() => {
@@ -498,552 +489,12 @@ export function PortfolioPanel({
   }, [sourceMode, walletPortfolio, paperWallet, livePricesByMint, poolAddressByMint]);
 
   const isWatchOnlyWallet = Boolean(walletAddress && walletMode === "watch");
-  const canSignLiveWallet = Boolean(
-    canSignMainnet("portfolio", "jupiter") && sourceMode === "live" &&
-      walletAddress &&
-      !isWatchOnlyWallet &&
-      walletProvider?.signAndSendTransaction
-  );
-
-  // Computes concrete overweight volatile legs to trim into USDC during a 1-click Live Rebalance
-  const liveRebalanceLegs = useMemo(() => {
-    if (!canSignLiveWallet || snapshot.partial || snapshot.defiDebtUsd) return [];
-    const legs: Array<{
-      row: PortfolioPositionRow;
-      trimFraction: number;
-      trimAmount: number;
-      trimUsd: number;
-    }> = [];
-    for (const row of snapshot.rows) {
-      if (
-        row.isDefiPosition || row.mint === PORTFOLIO_USDC_MINT ||
-        row.group === "stable" ||
-        row.group === "rwa" ||
-        row.valueUsd < 5
-      ) {
-        continue;
-      }
-      // Trim 25% of overweight risky positions (leaving a 0.05 SOL gas reserve if native SOL)
-      let trimAmount = row.amount * 0.25;
-      if (row.mint === PORTFOLIO_SOL_MINT) {
-        trimAmount = Math.max(0, Math.min(trimAmount, row.amount - 0.05));
-      }
-      const trimUsd = row.amount > 0 ? (trimAmount / row.amount) * row.valueUsd : 0;
-      if (trimAmount > 0 && trimUsd >= 2) {
-        legs.push({
-          row,
-          trimFraction: 0.25,
-          trimAmount,
-          trimUsd,
-        });
-      }
-      if (legs.length >= 3) break;
-    }
-    return legs;
-  }, [canSignLiveWallet, snapshot.rows, snapshot.partial, snapshot.defiDebtUsd]);
-
-  const executeLiveJupiterSell = async (
-    row: PortfolioPositionRow,
-    sellAmountUi: number
-  ): Promise<{
-    ok: boolean;
-    confirmed?: boolean;
-    submitted?: boolean;
-    cancelled?: boolean;
-    signature?: string;
-    usdcOutUi?: number;
-    error?: string;
-  }> => {
-    if (row.isDefiPosition) return { ok: false, error: t("Tài sản đang khóa", "Position is locked") };
-    if (!canSignMainnet("portfolio", "jupiter")) return { ok: false, error: t("Hãy mở Swap để xem báo giá trước khi bán.", "Open Swap to review an exit quote.") };
-    if (!walletAddress || !walletProvider?.signAndSendTransaction) {
-      return {
-        ok: false,
-        confirmed: false,
-        error: t("Chưa kết nối ví Solana để ký", "Connect a Solana wallet to sign"),
-      };
-    }
-
-    // Resolve authoritative token decimals (known registry -> on-chain holding decimals -> /api/solana-intel)
-    let decimals: number | null =
-      KNOWN_MINT_DECIMALS[row.mint] !== undefined
-        ? KNOWN_MINT_DECIMALS[row.mint]
-        : Number.isInteger(row.decimals) && row.decimals >= 0 && row.decimals <= 18
-          ? row.decimals
-          : null;
-    if (decimals === null) {
-      try {
-        const intelRes = await fetch(
-          `/api/solana-intel?mint=${encodeURIComponent(row.mint)}`
-        );
-        if (intelRes.ok) {
-          const intelJson = (await intelRes.json().catch(() => ({}))) as {
-            onChain?: { decimals?: number | null } | null;
-          };
-          const fetchedDec = intelJson.onChain?.decimals;
-          if (
-            typeof fetchedDec === "number" &&
-            Number.isInteger(fetchedDec) &&
-            fetchedDec >= 0 &&
-            fetchedDec <= 18
-          ) {
-            decimals = fetchedDec;
-          }
-        }
-      } catch {
-        // Fall through to explicit error guard below
-      }
-    }
-    if (decimals === null) {
-      return {
-        ok: false,
-        confirmed: false,
-        error: t(
-          `Không xác định được số thập phân (decimals) của ${row.symbol} — đã chặn ký để bảo vệ ví`,
-          `Unable to resolve authoritative token decimals for ${row.symbol} — signing blocked`
-        ),
-      };
-    }
-
-    const safeAmountUi =
-      row.mint === PORTFOLIO_SOL_MINT
-        ? Math.max(0, Math.min(sellAmountUi, row.amount - 0.02))
-        : Math.min(sellAmountUi, row.amount);
-    const amountRaw = uiAmountToRawString(safeAmountUi, decimals);
-    if (!amountRaw || amountRaw === "0") {
-      return {
-        ok: false,
-        confirmed: false,
-        error: t(
-          "Số lượng khả dụng quá nhỏ (cần giữ lại SOL làm phí gas)",
-          "Available quantity too small (keep SOL reserve for gas)"
-        ),
-      };
-    }
-
-    const slippageBps = 75;
-
-    // MEDIUM-2: Fetch live Jupiter quote FIRST for exact output preview, high-impact gate, & TOCTOU drift protection
-    const quoteParams = new URLSearchParams({
-      inputMint: row.mint,
-      outputMint: PORTFOLIO_USDC_MINT,
-      amountRaw,
-      slippageBps: String(slippageBps),
-      inputDecimals: String(decimals),
-      outputDecimals: "6",
-    });
-    const quoteRes = await fetch(`/api/jupiter-quote?${quoteParams.toString()}`);
-    const quoteJson = (await quoteRes.json().catch(() => ({}))) as {
-      quote?: {
-        outAmount?: string;
-        outAmountUi?: number | null;
-        priceImpactPct?: number;
-        dexLabels?: string[];
-        routePlan?: Array<{ dexLabel?: string }>;
-      } | null;
-      error?: string;
-    };
-    const liveQuote = quoteJson.quote;
-    const quoteOutAmountRaw =
-      typeof liveQuote?.outAmount === "string" && /^\d+$/.test(liveQuote.outAmount)
-        ? liveQuote.outAmount
-        : undefined;
-    if (!quoteRes.ok || !quoteOutAmountRaw || BigInt(quoteOutAmountRaw) <= BigInt(0)) {
-      return {
-        ok: false,
-        confirmed: false,
-        error:
-          quoteJson.error ||
-          t(
-            `Không lấy được báo giá Jupiter trực tiếp cho ${row.symbol}`,
-            `Unable to fetch live Jupiter quote for ${row.symbol}`
-          ),
-      };
-    }
-
-    const quoteOutUsdcUi =
-      typeof liveQuote?.outAmountUi === "number" &&
-      Number.isFinite(liveQuote.outAmountUi) &&
-      liveQuote.outAmountUi > 0
-        ? liveQuote.outAmountUi
-        : rawAmountToUi(quoteOutAmountRaw, 6);
-    const quoteImpactPct =
-      typeof liveQuote?.priceImpactPct === "number" &&
-      Number.isFinite(liveQuote.priceImpactPct)
-        ? liveQuote.priceImpactPct
-        : 0;
-    const quoteRouteLabels =
-      Array.isArray(liveQuote?.dexLabels) && liveQuote.dexLabels.length > 0
-        ? liveQuote.dexLabels
-        : Array.isArray(liveQuote?.routePlan)
-          ? liveQuote.routePlan
-              .map((hop) => hop?.dexLabel?.trim())
-              .filter((lbl): lbl is string => Boolean(lbl))
-          : [];
-
-    let highImpactConfirmed = false;
-    if (quoteImpactPct > HIGH_PRICE_IMPACT_CONFIRM_PCT) {
-      const routeLine =
-        quoteRouteLabels.length > 0
-          ? `\n${t("Tuyến", "Route")}: ${quoteRouteLabels.slice(0, 3).join(" → ")}`
-          : "";
-      const confirmPrompt = isVi
-        ? `⚠ Cảnh báo trượt giá cao (${quoteImpactPct.toFixed(2)}%)\n\nBán: ${formatQtyAdaptive(safeAmountUi)} ${row.symbol}\nƯớc tính nhận: ~${formatUsdExact(quoteOutUsdcUi)} USDC${routeLine}\n\nBạn có chắc chắn muốn tiếp tục ký giao dịch trên Solana Mainnet?`
-        : `⚠ High Price Impact Warning (${quoteImpactPct.toFixed(2)}%)\n\nSell: ${formatQtyAdaptive(safeAmountUi)} ${row.symbol}\nEstimated Output: ~${formatUsdExact(quoteOutUsdcUi)} USDC${routeLine}\n\nProceed to sign this transaction on Solana Mainnet?`;
-      if (typeof window !== "undefined" && !window.confirm(confirmPrompt)) {
-        return {
-          ok: false,
-          confirmed: false,
-          cancelled: true,
-          error: t(
-            `Đã hủy bán ${row.symbol} do trượt giá cao (${quoteImpactPct.toFixed(2)}%)`,
-            `Cancelled ${row.symbol} sell due to high price impact (${quoteImpactPct.toFixed(2)}%)`
-          ),
-        };
-      }
-      highImpactConfirmed = true;
-    }
-
-    const res = await fetch("/api/jupiter-swap", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        inputMint: row.mint,
-        outputMint: PORTFOLIO_USDC_MINT,
-        amountRaw,
-        slippageBps,
-        userPublicKey: walletAddress,
-        outputSymbol: "USDC",
-        expectedOutAmountRaw: quoteOutAmountRaw,
-      }),
-    });
-    const data = (await res.json()) as {
-      swapTransaction?: string;
-      lastValidBlockHeight?: number | null;
-      outAmount?: string;
-      priceImpactPct?: number;
-      routeLabels?: string[];
-      simulation?: {
-        slot?: number | null;
-        unitsConsumed?: number | null;
-      } | null;
-      error?: string;
-    };
-    if (!res.ok || !data.swapTransaction) {
-      return {
-        ok: false,
-        confirmed: false,
-        error: data.error || `Jupiter swap builder returned HTTP ${res.status}`,
-      };
-    }
-
-    // Secondary high-impact gate if swap builder impact jumped above 3% after quote
-    const swapImpactPct =
-      typeof data.priceImpactPct === "number" && Number.isFinite(data.priceImpactPct)
-        ? data.priceImpactPct
-        : quoteImpactPct;
-    const swapOutUsdcUi =
-      typeof data.outAmount === "string" && /^\d+$/.test(data.outAmount)
-        ? rawAmountToUi(data.outAmount, 6)
-        : quoteOutUsdcUi;
-    if (!highImpactConfirmed && swapImpactPct > HIGH_PRICE_IMPACT_CONFIRM_PCT) {
-      const confirmPrompt = isVi
-        ? `⚠ Trượt giá thực tế tăng lên ${swapImpactPct.toFixed(2)}%\n\nBán: ${formatQtyAdaptive(safeAmountUi)} ${row.symbol}\nƯớc tính nhận: ~${formatUsdExact(swapOutUsdcUi)} USDC\n\nTiếp tục ký trên ví thật?`
-        : `⚠ Live Price Impact Increased to ${swapImpactPct.toFixed(2)}%\n\nSell: ${formatQtyAdaptive(safeAmountUi)} ${row.symbol}\nEstimated Output: ~${formatUsdExact(swapOutUsdcUi)} USDC\n\nProceed to sign in wallet?`;
-      if (typeof window !== "undefined" && !window.confirm(confirmPrompt)) {
-        return {
-          ok: false,
-          confirmed: false,
-          cancelled: true,
-          error: t(
-            `Đã hủy bán ${row.symbol} do trượt giá cao (${swapImpactPct.toFixed(2)}%)`,
-            `Cancelled ${row.symbol} sell due to high price impact (${swapImpactPct.toFixed(2)}%)`
-          ),
-        };
-      }
-    }
-
-    // Client-side TOCTOU quote drift verification in addition to server-side check
-    if (
-      typeof data.outAmount === "string" &&
-      /^\d+$/.test(data.outAmount) &&
-      BigInt(data.outAmount) > BigInt(0)
-    ) {
-      const expectedBig = BigInt(quoteOutAmountRaw);
-      const liveBig = BigInt(data.outAmount);
-      const maxDriftBps = slippageBps + 50;
-      if (
-        liveBig < expectedBig &&
-        (expectedBig - liveBig) * BigInt(10_000) > expectedBig * BigInt(maxDriftBps)
-      ) {
-        return {
-          ok: false,
-          confirmed: false,
-          error: t(
-            `Báo giá thực tế cho ${row.symbol} vừa trượt vượt ngưỡng cho phép — đã chặn ký để bảo vệ ví`,
-            `Live Jupiter output for ${row.symbol} drifted beyond tolerance — signing blocked`
-          ),
-        };
-      }
-    }
-
-    const binStr = atob(data.swapTransaction);
-    const txBytes = new Uint8Array(binStr.length);
-    for (let i = 0; i < binStr.length; i += 1) {
-      txBytes[i] = binStr.charCodeAt(i);
-    }
-    const versionedTx = VersionedTransaction.deserialize(txBytes);
-    const signed = await walletProvider.signAndSendTransaction(versionedTx);
-    const signature =
-      typeof signed === "string"
-        ? signed
-        : signed && typeof signed === "object" && "signature" in signed
-          ? String(signed.signature)
-          : "";
-    if (!signature) {
-      return {
-        ok: false,
-        confirmed: false,
-        error: t("Ví không trả về chữ ký giao dịch", "Wallet did not return signature"),
-      };
-    }
-
-    let confirmationStatus:
-      | "finalized"
-      | "confirmed"
-      | "processed"
-      | "submitted"
-      | "failed" = "submitted";
-    let expiredOnChain = false;
-    let confirmedSlot: number | null = data.simulation?.slot ?? null;
-
-    for (let attempt = 0; attempt < LIVE_CONFIRM_MAX_ATTEMPTS; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, LIVE_CONFIRM_POLL_INTERVAL_MS));
-      try {
-        const confirmParams = new URLSearchParams({ signature });
-        if (
-          typeof data.lastValidBlockHeight === "number" &&
-          Number.isFinite(data.lastValidBlockHeight) &&
-          data.lastValidBlockHeight > 0
-        ) {
-          confirmParams.set(
-            "lastValidBlockHeight",
-            String(Math.floor(data.lastValidBlockHeight))
-          );
-        }
-        const confRes = await fetch(
-          `/api/solana-confirm?${confirmParams.toString()}`
-        );
-        if (!confRes.ok) continue;
-        const confJson = (await confRes.json()) as {
-          status?:
-            | "finalized"
-            | "confirmed"
-            | "processed"
-            | "failed"
-            | "expired"
-            | "pending";
-          slot?: number | null;
-        };
-        if (typeof confJson.slot === "number") confirmedSlot = confJson.slot;
-        if (confJson.status === "finalized" || confJson.status === "confirmed") {
-          confirmationStatus = confJson.status;
-          break;
-        }
-        if (confJson.status === "processed") confirmationStatus = "processed";
-        if (confJson.status === "expired") {
-          confirmationStatus = "failed";
-          expiredOnChain = true;
-          break;
-        }
-        if (confJson.status === "failed") {
-          confirmationStatus = "failed";
-          break;
-        }
-      } catch {
-        // Continue polling
-      }
-    }
-
-    const usdcOutUi = data.outAmount ? rawAmountToUi(data.outAmount, 6) : quoteOutUsdcUi;
-    const tradeMeta = createLivePortfolioTradeMeta();
-    recordLiveTrade({
-      id: tradeMeta.id,
-      walletAddress,
-      side: "sell",
-      mint: row.mint,
-      symbol: row.symbol,
-      inAmountUi: Number(safeAmountUi.toFixed(6)),
-      inSymbol: row.symbol,
-      outAmountUi: Number(usdcOutUi.toFixed(4)),
-      outSymbol: "USDC",
-      notionalUsd: Number((usdcOutUi || row.valueUsd).toFixed(2)),
-      priceImpactPct: swapImpactPct,
-      routeLabels:
-        Array.isArray(data.routeLabels) && data.routeLabels.length > 0
-          ? data.routeLabels
-          : quoteRouteLabels.length > 0
-            ? quoteRouteLabels
-            : ["Jupiter v6"],
-      signature,
-      mainnetSlot: confirmedSlot,
-      unitsConsumed: data.simulation?.unitsConsumed ?? null,
-      confirmationStatus,
-      timestamp: tradeMeta.timestamp,
-    });
-    requestWalletRefresh();
-
-    if (confirmationStatus === "failed") {
-      return {
-        ok: false,
-        confirmed: false,
-        signature,
-        error: expiredOnChain
-          ? t(
-              "Blockhash giao dịch đã hết hạn trước khi được xác nhận trên Solana Mainnet",
-              "Transaction blockhash expired before confirmation on Solana Mainnet"
-            )
-          : t(
-              "Giao dịch bị revert trên Solana Mainnet",
-              "Transaction reverted on Solana Mainnet"
-            ),
-      };
-    }
-
-    if (confirmationStatus !== "confirmed" && confirmationStatus !== "finalized") {
-      return {
-        ok: false,
-        confirmed: false,
-        submitted: true,
-        signature,
-        usdcOutUi,
-        error: t(
-          "Đã gửi TX (chờ xác nhận Mainnet) — hãy kiểm tra trạng thái trên Solscan trước khi thao tác tiếp",
-          "TX Submitted (awaiting finality) — verify status on Solscan before continuing"
-        ),
-      };
-    }
-
-    return { ok: true, confirmed: true, signature, usdcOutUi };
-  };
-
-  const handleQuickLiveSell = async (row: PortfolioPositionRow) => {
-    if (!canSignLiveWallet || sellingMint) return;
-    setSellingMint(row.mint);
-    try {
-      const result = await executeLiveJupiterSell(row, row.amount);
-      if (result.submitted) {
-        toast.warning(
-          t(
-            `Đã gửi TX bán ${row.symbol} (chờ xác nhận Mainnet)`,
-            `${row.symbol} sell TX Submitted (awaiting finality)`
-          ),
-          {
-            description: result.signature
-              ? `TX: ${result.signature.slice(0, 8)}…${result.signature.slice(-6)} · ${t("Kiểm tra Solscan trước khi bán lại", "Check Solscan before retrying")}`
-              : result.error,
-          }
-        );
-        return;
-      }
-      if (result.cancelled) {
-        toast.info(result.error || t("Đã hủy giao dịch", "Transaction cancelled"));
-        return;
-      }
-      if (!result.ok || !result.confirmed) {
-        throw new Error(result.error || "Live sell failed");
-      }
-      toast.success(
-        t(
-          `Đã xác nhận bán ${row.symbol} trên Mainnet (+${formatUsdExact(result.usdcOutUi ?? 0)} USDC)`,
-          `Confirmed ${row.symbol} sell on Mainnet (+${formatUsdExact(result.usdcOutUi ?? 0)} USDC)`
-        ),
-        {
-          description: result.signature
-            ? `TX: ${result.signature.slice(0, 8)}…${result.signature.slice(-6)}`
-            : undefined,
-        }
-      );
-    } catch (err) {
-      toast.error(
-        t(`Bán ${row.symbol} trên ví thật thất bại`, `Mainnet ${row.symbol} sell failed`),
-        { description: err instanceof Error ? err.message : undefined }
-      );
-    } finally {
-      setSellingMint(null);
-    }
-  };
-
-  const handleExecuteLiveRebalance = async () => {
-    if (!canSignLiveWallet || rebalancingLive || liveRebalanceLegs.length === 0) return;
-    setRebalancingLive(true);
-    let succeeded = 0;
-    let haltedOnPending = false;
-    try {
-      for (const leg of liveRebalanceLegs) {
-        const res = await executeLiveJupiterSell(leg.row, leg.trimAmount);
-        if (res.submitted) {
-          haltedOnPending = true;
-          toast.warning(
-            t(
-              `Đã gửi TX ${leg.row.symbol} (chờ xác nhận Mainnet) — dừng các lệnh tái cân bằng tiếp theo`,
-              `${leg.row.symbol} TX Submitted (awaiting finality) — halted remaining rebalance legs`
-            ),
-            {
-              description: res.signature
-                ? `TX: ${res.signature.slice(0, 8)}…${res.signature.slice(-6)}`
-                : res.error,
-            }
-          );
-          break;
-        }
-        if (res.cancelled) {
-          toast.info(
-            res.error ||
-              t(
-                `Đã dừng tái cân bằng tại ${leg.row.symbol}`,
-                `Rebalance stopped at ${leg.row.symbol}`
-              )
-          );
-          break;
-        }
-        if (!res.ok || !res.confirmed) {
-          toast.error(
-            t(
-              `Dừng tái cân bằng tại ${leg.row.symbol}`,
-              `Rebalance halted on ${leg.row.symbol}`
-            ),
-            { description: res.error }
-          );
-          break;
-        }
-        succeeded += 1;
-      }
-      if (succeeded > 0 && !haltedOnPending) {
-        toast.success(
-          t(
-            `Đã xác nhận tái cân bằng ${succeeded}/${liveRebalanceLegs.length} lệnh trên Solana Mainnet`,
-            `Confirmed ${succeeded}/${liveRebalanceLegs.length} rebalance legs on Solana Mainnet`
-          )
-        );
-        if (succeeded === liveRebalanceLegs.length) {
-          setShowLiveRebalanceBar(false);
-        }
-      }
-    } finally {
-      setRebalancingLive(false);
-    }
-  };
 
   const handleRunAiSurgery = () => {
     if (sourceMode === "live" && isWatchOnlyWallet) {
       return;
     }
     if (sourceMode === "live" && walletAddress) {
-      if (canSignLiveWallet && liveRebalanceLegs.length > 0 && !showLiveRebalanceBar) {
-        setShowLiveRebalanceBar(true);
-        return;
-      }
       const prompt = buildWalletSurgeryPrompt(
         walletAddress,
         walletName || shortenSolanaAddress(walletAddress),
@@ -1377,64 +828,6 @@ export function PortfolioPanel({
         </div>
       </div>
 
-      {/* Inline Live Mainnet Rebalance Confirmation Strip (only for connected real wallet) */}
-      {showLiveRebalanceBar && canSignLiveWallet && liveRebalanceLegs.length > 0 && (
-        <div
-          data-testid="portfolio-live-rebalance-bar"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/25 bg-emerald-950/20 px-3 py-2 text-[11px]"
-        >
-          <div className="min-w-0 flex-1 text-zinc-200">
-            <span className="font-semibold text-emerald-300">
-              {t("Tái cân bằng Mainnet (25% → USDC):", "Mainnet Rebalance (25% → USDC):")}
-            </span>{" "}
-            {liveRebalanceLegs
-              .map(
-                (l) =>
-                  `${formatQtyAdaptive(l.trimAmount)} ${l.row.symbol} (~${formatUsdCompact(l.trimUsd)})`
-              )
-              .join(" · ")}
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              disabled={rebalancingLive}
-              onClick={() => void handleExecuteLiveRebalance()}
-              className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] bg-btn-primary px-2 text-[11px] font-semibold text-btn-primary-fg transition-colors hover:bg-btn-primary-hover disabled:opacity-50"
-            >
-              {rebalancingLive && <Loader2 className="h-3 w-3 animate-spin" />}
-              <span>{t("Ký trên ví thật", "Sign on Wallet")}</span>
-            </button>
-            <button
-              type="button"
-              disabled={rebalancingLive}
-              onClick={() => {
-                setShowLiveRebalanceBar(false);
-                if (walletAddress) {
-                  onRunAiPrompt(
-                    buildWalletSurgeryPrompt(
-                      walletAddress,
-                      walletName || shortenSolanaAddress(walletAddress),
-                      locale
-                    )
-                  );
-                }
-              }}
-              className="inline-flex h-6 items-center rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 text-[11px] text-zinc-200 hover:bg-surface-3"
-            >
-              {t("Mở kế hoạch AI", "AI Plan")}
-            </button>
-            <button
-              type="button"
-              aria-label={t("Đóng", "Close")}
-              onClick={() => setShowLiveRebalanceBar(false)}
-              className="inline-flex h-6 w-6 items-center justify-center rounded text-zinc-400 hover:text-zinc-100"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Main Scrollable Body */}
       <div className="daneon-scroll min-h-0 flex-1 overflow-y-auto px-3 pt-2.5 pb-8">
         {showLiveEmptyState ? (
@@ -1721,11 +1114,7 @@ export function PortfolioPanel({
                         const canOpenChart =
                           row.mint !== PORTFOLIO_USDC_MINT &&
                           (!row.isDefiPosition || Boolean(row.poolAddress));
-                        const canSell =
-                          (row.canSellDemo && !paperWallet.readOnly) ||
-                          (canSignLiveWallet && !row.isDefiPosition &&
-                            row.mint !== PORTFOLIO_USDC_MINT &&
-                            row.amount > 0);
+                        const canSell = sourceMode === "demo" && row.canSellDemo && !paperWallet.readOnly;
 
                         const toggleRow = () =>
                           setExpandedAssetKey((cur) => (cur === rowKey ? null : rowKey));
@@ -1889,12 +1278,10 @@ export function PortfolioPanel({
                                           <button
                                             type="button"
                                             data-testid={`portfolio-sell-${row.symbol}`}
-                                            disabled={Boolean(sellingMint) || rebalancingLive}
+                                            disabled={Boolean(sellingMint)}
                                             onClick={(e) => {
                                               e.stopPropagation();
-                                              void (row.canSellDemo
-                                                ? handleQuickDemoSell(row)
-                                                : handleQuickLiveSell(row));
+                                              void handleQuickDemoSell(row);
                                             }}
                                             className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-down/40 bg-down/10 px-2 text-[11px] font-semibold text-down transition-colors hover:bg-down/20 disabled:opacity-50"
                                           >
@@ -2153,8 +1540,7 @@ export function PortfolioPanel({
                         : priceDeltaPct > 0
                           ? "text-up"
                           : "text-down";
-                    const chartPoolAddr =
-                      run.poolAddress || poolAddressByMint[run.baseMint] || "";
+                    const chartPoolAddr = ref && !mismatched ? ref.address : poolAddressByMint[run.baseMint];
 
                     return (
                       <div
@@ -2451,7 +1837,8 @@ export function PortfolioPanel({
                               {run.status !== "closed" ? (
                                 <button
                                   type="button"
-                                  onClick={() => editRun("close", run.id)}
+                                  disabled={editingRun}
+                                  onClick={() => void editRun("close", run.id)}
                                   className="inline-flex h-6 items-center rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-400 transition-colors hover:border-down/50 hover:text-down"
                                 >
                                   {t("Đóng chiến lược", "Close strategy")}
@@ -2460,7 +1847,8 @@ export function PortfolioPanel({
                                 <button
                                   type="button"
                                   aria-label={t("Xóa chiến lược", "Remove strategy")}
-                                  onClick={() => editRun("remove", run.id)}
+                                  disabled={editingRun}
+                                  onClick={() => void editRun("remove", run.id)}
                                   className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-400 transition-colors hover:border-down/50 hover:text-down"
                                 >
                                   <X className="h-3 w-3" aria-hidden="true" />

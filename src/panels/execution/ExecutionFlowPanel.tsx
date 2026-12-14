@@ -3,10 +3,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { poolSearchOptions } from "@/components/workbench/pool-presets";
 import { selectDisplayPool } from "@/lib/pool-discovery";
-import { canSignMainnet, scenarioStepIds } from "@/lib/execution-policy";
+import { scenarioStepIds } from "@/lib/execution-policy";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Keypair, VersionedTransaction } from "@solana/web3.js";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -26,11 +25,9 @@ import {
   MoreHorizontal,
   Play,
   PlusCircle,
-  RefreshCw,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
-  Wallet,
   Workflow,
   Zap,
 } from "lucide-react";
@@ -105,14 +102,9 @@ import {
   type ExecutionProtocol,
   type ProtocolSimulateResponse,
 } from "@/lib/protocol-simulate";
-import type {
-  BuiltProtocolTransaction,
-  ProtocolTxResponse,
-} from "@/lib/protocol-tx/types";
 import { getMintTickSnapshot } from "@/lib/live-tick-hub";
-import { KNOWN_MINT_DECIMALS, SOL_MINT, USDC_MINT } from "@/lib/solana-assets";
+import { SOL_MINT, USDC_MINT } from "@/lib/solana-assets";
 import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
-import { uiAmountToRawString } from "@/lib/swap-utils";
 import {
   applyStepUpdateToStrategyRun,
   buildInitialStrategyRun,
@@ -161,14 +153,6 @@ type ExtendedProtocolSimulateResponse = ProtocolSimulateResponse & {
   error?: string | null;
   errSummary?: string | null;
   rpcErr?: unknown;
-  outAmountRaw?: string | null;
-  outAmount?: string | null;
-};
-
-type SolanaInjectedProviderWithSign = SolanaInjectedProvider & {
-  signTransaction?: (
-    tx: VersionedTransaction
-  ) => Promise<VersionedTransaction | Uint8Array>;
 };
 
 interface StepRunState {
@@ -177,35 +161,16 @@ interface StepRunState {
   response?: ExtendedProtocolSimulateResponse;
   error?: string;
   simulating?: boolean;
-  signing?: boolean;
   executing?: boolean;
-  checkingConfirm?: boolean;
   txSignature?: string;
-  lastValidBlockHeight?: number | null;
-  signError?: string;
   executedAmountUsd?: number;
   executedSummaryVi?: string;
   executedSummaryEn?: string;
 }
 
-const MAINNET_CONFIRM_MAX_ATTEMPTS = 15;
-const MAINNET_CONFIRM_POLL_INTERVAL_MS = 2_000;
-function base64ToBytes(b64: string): Uint8Array {
-  const binStr = atob(b64);
-  const bytes = new Uint8Array(binStr.length);
-  for (let i = 0; i < binStr.length; i += 1) {
-    bytes[i] = binStr.charCodeAt(i);
-  }
-  return bytes;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
+// A dry run must never replace a receipt or the status of a historic signature.
+function canDryRun(state?: StepRunState) {
+  return !state?.demoReceipt && !state?.txSignature;
 }
 
 function safeExternalHttpUrl(url?: string | null): string | undefined {
@@ -221,89 +186,6 @@ function safeExternalHttpUrl(url?: string | null): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-async function pollSolanaConfirmation(
-  signature: string,
-  options?: {
-    lastValidBlockHeight?: number | null;
-    maxAttempts?: number;
-    intervalMs?: number;
-    initialDelayMs?: number;
-    fallbackSlot?: number | null;
-  }
-): Promise<{
-  status: "finalized" | "confirmed" | "processed" | "submitted" | "failed" | "expired";
-  slot: number | null;
-  errText: string | null;
-}> {
-  const maxAttempts = options?.maxAttempts ?? MAINNET_CONFIRM_MAX_ATTEMPTS;
-  const intervalMs = options?.intervalMs ?? MAINNET_CONFIRM_POLL_INTERVAL_MS;
-  const initialDelayMs = options?.initialDelayMs ?? intervalMs;
-  let lastStatus: "processed" | "submitted" = "submitted";
-  let confirmedSlot: number | null = options?.fallbackSlot ?? null;
-
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    const delay = attempt === 0 ? initialDelayMs : intervalMs;
-    if (delay > 0) {
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
-    try {
-      const params = new URLSearchParams({ signature });
-      if (
-        typeof options?.lastValidBlockHeight === "number" &&
-        Number.isFinite(options.lastValidBlockHeight) &&
-        options.lastValidBlockHeight > 0
-      ) {
-        params.set(
-          "lastValidBlockHeight",
-          String(Math.floor(options.lastValidBlockHeight))
-        );
-      }
-      const confRes = await fetch(`/api/solana-confirm?${params.toString()}`);
-      if (!confRes.ok) continue;
-      const confJson = (await confRes.json()) as {
-        status?:
-          | "finalized"
-          | "confirmed"
-          | "processed"
-          | "failed"
-          | "expired"
-          | "pending";
-        slot?: number | null;
-        err?: unknown;
-      };
-      if (typeof confJson.slot === "number") {
-        confirmedSlot = confJson.slot;
-      }
-      if (confJson.status === "finalized" || confJson.status === "confirmed") {
-        return { status: confJson.status, slot: confirmedSlot, errText: null };
-      }
-      if (confJson.status === "processed") {
-        lastStatus = "processed";
-      }
-      if (confJson.status === "expired") {
-        return {
-          status: "expired",
-          slot: confirmedSlot,
-          errText: "Transaction blockhash expired before confirmation",
-        };
-      }
-      if (confJson.status === "failed") {
-        const errText =
-          typeof confJson.err === "string"
-            ? confJson.err
-            : confJson.err && typeof confJson.err === "object"
-              ? JSON.stringify(confJson.err)
-              : "On-chain transaction reverted during confirmation";
-        return { status: "failed", slot: confirmedSlot, errText };
-      }
-    } catch {
-      // Continue polling until timeout
-    }
-  }
-
-  return { status: lastStatus, slot: confirmedSlot, errText: null };
 }
 
 function isPublicSignerBalanceLimitedSim(
@@ -397,7 +279,11 @@ function findMatchingStrategyRun(
   tradingMode: "demo" | "real",
   walletAddress: string | null,
 ): StrategyRunRecord | null {
-  return findLatestStrategyRunForNode(runs, {
+  const matchingPools = runs.filter((run) =>
+    run.baseMint === config.baseMint &&
+    (!run.poolAddress || !config.poolAddress || run.poolAddress === config.poolAddress)
+  );
+  return findLatestStrategyRunForNode(matchingPools, {
     tradingMode,
     walletAddress: walletAddress ?? undefined,
     nodeId: config.sourceGenUiNodeId,
@@ -479,7 +365,6 @@ export function ExecutionPipelineRunner({
   resolvedPool,
   walletAddress,
   walletProvider,
-  onOpenWalletConnect,
   onFocusNode,
   onApplyAmountToSwap,
   onOpenPortfolio,
@@ -498,8 +383,6 @@ export function ExecutionPipelineRunner({
   const allStorePools = useWorkbenchStore((s) => s.pools);
   const setPaperWallet = useWorkbenchStore((s) => s.setPaperWallet);
   const topUpPaperWalletUsdc = useWorkbenchStore((s) => s.topUpPaperWalletUsdc);
-  const recordLiveTrade = useWorkbenchStore((s) => s.recordLiveTrade);
-  const requestWalletRefresh = useWorkbenchStore((s) => s.requestWalletRefresh);
   const upsertStrategyRun = useWorkbenchStore((s) => s.upsertStrategyRun);
   const removeStrategyRuns = useWorkbenchStore((s) => s.removeStrategyRuns);
 
@@ -585,7 +468,11 @@ export function ExecutionPipelineRunner({
   );
 
   const runWallet = tradingMode === "real" ? (walletAddress ?? null) : null;
-  const executionScopeKey = `${tradingMode}::${runWallet ?? ""}::${buildExecutionScopeKey(config)}`;
+  // A spec can keep its ID while the selected market changes.
+  const executionScopeKey = [
+    tradingMode, runWallet, buildExecutionScopeKey(config), config.poolAddress, config.baseMint,
+    resolvedPool.address, resolvedPool.baseMint,
+  ].join("::");
 
   const initialMatchedRun = useMemo(
     () =>
@@ -601,8 +488,8 @@ export function ExecutionPipelineRunner({
     buildHydratedStepStatesFromRun(initialMatchedRun, config.steps)
   );
   const [runAllBusy, setRunAllBusy] = useState(false);
-  const [batchHaltedReason, setBatchHaltedReason] = useState<string | null>(null);
-  const [allowDangerOverride, setAllowDangerOverride] = useState(false);
+  const [halt, setHalt] = useState<{ reason: string; dangerStepId?: string } | null>(null);
+  const [acknowledgedAuditId, setAcknowledgedAuditId] = useState<string | null>(null);
   const [activeRunId, setActiveRunId] = useState<string | null>(
     () => initialMatchedRun?.id ?? null
   );
@@ -616,16 +503,26 @@ export function ExecutionPipelineRunner({
 
   const activeRunRef = useRef<StrategyRunRecord | null>(initialMatchedRun);
   const stepStatesRef = useRef<Record<string, StepRunState>>(stepStates);
-  const batchInFlightRef = useRef<boolean>(false);
+  const batchInFlightRef = useRef(false);
+  const simulateAllInFlightRef = useRef(false);
+  const simulationControllersRef = useRef(new Set<AbortController>());
   const prevScopeKeyRef = useRef<string>(executionScopeKey);
   const focusPulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stepCardRefs = useRef<Record<string, HTMLLIElement | null>>({});
   const activeRun = useWorkbenchStore((s) => s.strategyRuns.find(r => r.id === activeRunId) ?? null);
   const scopeGeneration = useRef(0);
   const pendingDemoStep = useRef<string | null>(null);
-  useEffect(() => () => {
-    scopeGeneration.current += 1;
-    pendingDemoStep.current = null;
+  useEffect(() => {
+    const controllers = simulationControllersRef.current;
+    return () => {
+      scopeGeneration.current += 1;
+      for (const controller of controllers) controller.abort();
+      controllers.clear();
+      pendingDemoStep.current = null;
+      batchInFlightRef.current = false;
+      simulateAllInFlightRef.current = false;
+      setRunAllBusy(false);
+    };
   }, [executionScopeKey]);
 
   useEffect(() => {
@@ -643,11 +540,12 @@ export function ExecutionPipelineRunner({
     );
     activeRunRef.current = freshMatch;
     setActiveRunId(freshMatch?.id ?? null);
-    setAllowDangerOverride(false);
+    setAcknowledgedAuditId(null);
+    setOpenMenuStepId(null);
     const hydrated = buildHydratedStepStatesFromRun(freshMatch, config.steps);
     stepStatesRef.current = hydrated;
     setStepStates(hydrated);
-    setBatchHaltedReason(null);
+    setHalt(null);
     setGraphToggleOverride(null);
     setGraphExpanded(false);
     setHoveredStepId(null);
@@ -660,7 +558,7 @@ export function ExecutionPipelineRunner({
         clearTimeout(focusPulseTimerRef.current);
       }
     };
-  }, []);
+  }, [executionScopeKey]);
 
   // Keep embedded Stage 2 and popped-out "Tab riêng" synchronized on external Reset or step completions
   useEffect(() => {
@@ -678,25 +576,24 @@ export function ExecutionPipelineRunner({
         stepStatesRef.current = {};
         setActiveRunId(null);
         setStepStates({});
-        setBatchHaltedReason(null);
+        setHalt(null);
+        setAcknowledgedAuditId(null);
         return;
       }
       const storeMatch = findMatchingStrategyRun(state.strategyRuns, config, tradingMode, runWallet);
-      if (!storeMatch) return;
-      const storeExecutedCount = storeMatch.steps.filter(
-        (s) => s.state === "executed"
-      ).length;
-      if (storeExecutedCount === 0) return;
+      if (!storeMatch || (trackedId && trackedId !== storeMatch.id)) return;
+      if (!storeMatch.steps.some(s => s.state === "executed" || s.txSignature)) return;
+      activeRunRef.current = storeMatch;
+      if (!trackedId) setActiveRunId(storeMatch.id);
 
-      if (trackedId === storeMatch.id || !trackedId) {
-        activeRunRef.current = storeMatch;
-        if (!trackedId) {
-          setActiveRunId(storeMatch.id);
-        }
+      const hydrated = buildHydratedStepStatesFromRun(storeMatch, config.steps);
+      // Storage can hydrate after a dry run starts. A pending signature is already history.
+      if (tradingMode === "real") {
+        stepStatesRef.current = { ...stepStatesRef.current, ...hydrated };
+        setStepStates(prev => ({ ...prev, ...hydrated }));
+        return;
       }
-
       setStepStates((prev) => {
-        const hydrated = buildHydratedStepStatesFromRun(storeMatch, config.steps);
         let changed = false;
         const merged: Record<string, StepRunState> = { ...prev };
         for (const [stepId, hState] of Object.entries(hydrated)) {
@@ -747,7 +644,9 @@ export function ExecutionPipelineRunner({
   const scenarios = useMemo(() => scenarioStepIds(config), [config]);
   const graphSteps = useMemo(() => allResolvedSteps.filter(({ live }) => live.active), [allResolvedSteps]);
   const liveSteps = useMemo(
-    () => graphSteps.filter(({ step }) => !scenarios.has(step.id)),
+    () => graphSteps
+      .filter(({ step }) => !scenarios.has(step.id))
+      .map(({ step, live }, index) => ({ step: { ...step, stepNumber: index + 1 }, live })),
     [graphSteps, scenarios]
   );
   const isDemoMode = tradingMode === "demo";
@@ -783,15 +682,27 @@ export function ExecutionPipelineRunner({
     [config.edges, linkedGenUiNode, resolvedPool]
   );
 
+  // Only executable cards participate in ordering and dependency checks.
   const flowGraph = useMemo(
-    () => buildExecutionFlowGraph(graphSteps, liveExecutionEdges, locale),
-    [graphSteps, liveExecutionEdges, locale]
+    () => buildExecutionFlowGraph(resolvedSteps, liveExecutionEdges, locale),
+    [resolvedSteps, liveExecutionEdges, locale]
   );
+  const displayGraph = useMemo(() => {
+    const cards = new Map(resolvedSteps.map(entry => [entry.step.id, entry]));
+    const graph = scenarios.size
+      ? buildExecutionFlowGraph(graphSteps.map(entry => cards.get(entry.step.id) ?? entry), liveExecutionEdges, locale)
+      : flowGraph;
+    // Graph layout can prune tiny positions. Number by card ID and leave scenarios unnumbered.
+    return {
+      ...graph,
+      nodes: graph.nodes.map(node => ({ ...node, stepIndex: cards.get(node.id)?.step.stepNumber })),
+    };
+  }, [flowGraph, graphSteps, liveExecutionEdges, locale, resolvedSteps, scenarios]);
 
   const narrowScreen = useSyncExternalStore(subscribeToPhoneWidth, isPhoneWidth, () => false);
-  const canShowFlowGraph = flowGraph.nodes.length >= 2;
+  const canShowFlowGraph = displayGraph.nodes.length >= 2;
   const showFlowGraph =
-    canShowFlowGraph && (graphToggleOverride ?? (!narrowScreen && flowGraph.topology !== "linear"));
+    canShowFlowGraph && (graphToggleOverride ?? (!narrowScreen && displayGraph.topology !== "linear"));
 
   const handleSelectGraphStep = useCallback((stepId: string) => {
     setFocusedStepId(stepId);
@@ -808,129 +719,18 @@ export function ExecutionPipelineRunner({
     });
   }, []);
 
-  const providerWithSign = walletProvider as SolanaInjectedProviderWithSign | null;
-  const canSignSwap = Boolean(
-    walletAddress &&
-      (providerWithSign?.signAndSendTransaction ||
-        typeof providerWithSign?.signTransaction === "function")
-  );
-  const pipelineLocked = !isDemoMode && !canSignMainnet("pipeline", "jupiter");
+  const pipelineLocked = !isDemoMode;
   const hasPending = Object.values(stepStates).some((state) => state.status === "submitted");
+  const hasStepInFlight = Object.values(stepStates).some(state => state.simulating || state.executing);
   const lockMessage = t(
     "Ví thật chỉ mô phỏng chuỗi lệnh. Mở Swap để xem và ký từng lệnh Jupiter.",
     "Live strategies are simulation only. Review and sign individual Jupiter swaps in Swap."
   );
-  const mintDecimalsCacheRef = useRef<Map<string, number>>(new Map());
 
   const resolveSpotPriceUsd = useCallback(
     (mint: string, symbol: string) =>
       stepPriceUsd(mint, symbol, resolvedPool, bestPoolByMint) || snapshotPrices.get(mint)?.price || 0,
     [bestPoolByMint, resolvedPool, snapshotPrices]
-  );
-
-  const resolveAuthoritativeMintDecimals = useCallback(
-    async (
-      mint: string,
-      priorSim?: ExtendedProtocolSimulateResponse,
-      role: "input" | "output" = "input"
-    ): Promise<number | null> => {
-      const cleanMint = mint.trim();
-      if (!cleanMint) return null;
-      const known = KNOWN_MINT_DECIMALS[cleanMint];
-      if (typeof known === "number" && Number.isInteger(known)) return known;
-
-      const cached = mintDecimalsCacheRef.current.get(cleanMint);
-      if (typeof cached === "number" && Number.isInteger(cached)) return cached;
-
-      const poolWithDec = resolvedPool as SolanaPool & {
-        baseDecimals?: number;
-        quoteDecimals?: number;
-      };
-      if (
-        cleanMint === resolvedPool.baseMint &&
-        typeof poolWithDec.baseDecimals === "number" &&
-        Number.isInteger(poolWithDec.baseDecimals) &&
-        poolWithDec.baseDecimals >= 0 &&
-        poolWithDec.baseDecimals <= 18
-      ) {
-        mintDecimalsCacheRef.current.set(cleanMint, poolWithDec.baseDecimals);
-        return poolWithDec.baseDecimals;
-      }
-      if (
-        cleanMint === resolvedPool.quoteMint &&
-        typeof poolWithDec.quoteDecimals === "number" &&
-        Number.isInteger(poolWithDec.quoteDecimals) &&
-        poolWithDec.quoteDecimals >= 0 &&
-        poolWithDec.quoteDecimals <= 18
-      ) {
-        mintDecimalsCacheRef.current.set(cleanMint, poolWithDec.quoteDecimals);
-        return poolWithDec.quoteDecimals;
-      }
-
-      const matchedPool = bestPoolByMint.get(cleanMint) as
-        | (SolanaPool & { baseDecimals?: number })
-        | undefined;
-      if (
-        matchedPool &&
-        typeof matchedPool.baseDecimals === "number" &&
-        Number.isInteger(matchedPool.baseDecimals) &&
-        matchedPool.baseDecimals >= 0 &&
-        matchedPool.baseDecimals <= 18
-      ) {
-        mintDecimalsCacheRef.current.set(cleanMint, matchedPool.baseDecimals);
-        return matchedPool.baseDecimals;
-      }
-
-      const paperPos = useWorkbenchStore.getState().paperWallet.positions[cleanMint];
-      if (
-        paperPos &&
-        !isSyntheticDemoDefiMint(paperPos.mint) &&
-        Number.isInteger(paperPos.decimals) &&
-        paperPos.decimals >= 0 &&
-        paperPos.decimals <= 18
-      ) {
-        mintDecimalsCacheRef.current.set(cleanMint, paperPos.decimals);
-        return paperPos.decimals;
-      }
-
-      const simDec =
-        role === "input" ? priorSim?.inputDecimals : priorSim?.outputDecimals;
-      if (
-        typeof simDec === "number" &&
-        Number.isInteger(simDec) &&
-        simDec >= 0 &&
-        simDec <= 18
-      ) {
-        mintDecimalsCacheRef.current.set(cleanMint, simDec);
-        return simDec;
-      }
-
-      try {
-        const intelRes = await fetch(
-          `/api/solana-intel?mint=${encodeURIComponent(cleanMint)}`
-        );
-        if (intelRes.ok) {
-          const intelJson = (await intelRes.json().catch(() => ({}))) as {
-            onChain?: { decimals?: number | null } | null;
-          };
-          const onChainDec = intelJson.onChain?.decimals;
-          if (
-            typeof onChainDec === "number" &&
-            Number.isInteger(onChainDec) &&
-            onChainDec >= 0 &&
-            onChainDec <= 18
-          ) {
-            mintDecimalsCacheRef.current.set(cleanMint, onChainDec);
-            return onChainDec;
-          }
-        }
-      } catch {
-        // Fall through to null so callers fail explicitly rather than guessing 6 decimals
-      }
-
-      return null;
-    },
-    [bestPoolByMint, resolvedPool]
   );
 
   const resolveStepDependencyLock = useCallback(
@@ -980,9 +780,12 @@ export function ExecutionPipelineRunner({
         if (upstreamAuditIdx >= 0) {
           const auditStepId = resolvedSteps[upstreamAuditIdx].step.id;
           const auditStatus = statesMap[auditStepId]?.status;
+          const allowDangerOverride = acknowledgedAuditId === auditStepId &&
+            statesMap[auditStepId]?.response?.auditVerdict?.level === "danger";
           const auditDone =
             Boolean(options?.auditPassedInBatch) ||
             auditStatus === "executed" ||
+            (auditStatus === "blocked" && allowDangerOverride) ||
             options?.activeRunOverride?.steps.find((s) => s.stepId === auditStepId)
               ?.state === "executed";
           if (auditStatus === "blocked" && !allowDangerOverride) {
@@ -1299,7 +1102,7 @@ export function ExecutionPipelineRunner({
       return null;
     },
     [
-      allowDangerOverride,
+      acknowledgedAuditId,
       config.baseMint,
       flowGraph,
       isDemoMode,
@@ -1309,13 +1112,39 @@ export function ExecutionPipelineRunner({
     ]
   );
 
+  const stepPreviews = useMemo(() => resolvedSteps.map(({ step, live }, stepIdx) => {
+    const state = stepStates[step.id];
+    const res = state?.response;
+    const isAuditStep = step.protocol === "solana-audit" || step.actionKind === "audit";
+    const isExternalManualStep = isExternalManualExecutionStep(step);
+    const isReserveStep = !isExternalManualStep && (step.protocol === "reserve" || step.actionKind === "hold");
+    const stepLockReason = pipelineLocked ? lockMessage : planChanged
+      ? t("Kế hoạch đã đổi. Hãy đặt lại tiến độ.", "Plan changed. Reset progress.")
+      : resolveStepDependencyLock(stepIdx, stepStates);
+    const canPreview = isDemoMode && !isAuditStep && !isReserveStep &&
+      !isExternalManualStep && state?.status !== "executed" && !stepLockReason;
+    const tokenQty = demoTokenQuantity(step, live, activeRun);
+    const preview = canPreview && res?.ok && res.simulationMode === "public-dry-run"
+      ? settleDemoStep({
+          step, wallet: paperWallet, sim: res, amountUsd: live.amountUsd,
+          tokenQty: tokenQty && tokenQty > 0 ? tokenQty : undefined,
+          runId: activeRun?.id ?? "preview", run: activeRun, timestamp: paperWallet.createdAt,
+          spotPool: resolveSafePoolAddressForMint(step.outputMint, step.poolAddress) ?? "",
+        })
+      : null;
+    return { isAuditStep, isExternalManualStep, isReserveStep, stepLockReason, canPreview, tokenQty, preview };
+  }), [
+    activeRun, isDemoMode, lockMessage, paperWallet, pipelineLocked, planChanged, resolvedSteps,
+    resolveSafePoolAddressForMint, resolveStepDependencyLock, stepStates, t,
+  ]);
+
   const graphStepStatusById = useMemo<Record<string, GraphNodeRunStatus>>(() => {
     const map: Record<string, GraphNodeRunStatus> = {};
     resolvedSteps.forEach(({ step }, stepIdx) => {
       const st = stepStates[step.id];
       const isBusy =
         st?.status === "running" ||
-        Boolean(st?.executing || st?.signing || st?.simulating);
+        Boolean(st?.executing || st?.simulating);
       if (isBusy) {
         map[step.id] = "running";
       } else if (st?.status === "executed") {
@@ -1327,12 +1156,11 @@ export function ExecutionPipelineRunner({
       } else if (st?.status === "error") {
         map[step.id] = "error";
       } else {
-        const lockReason = resolveStepDependencyLock(stepIdx, stepStates);
-        map[step.id] = lockReason ? "idle" : "ready";
+        map[step.id] = stepPreviews[stepIdx].stepLockReason ? "idle" : "ready";
       }
     });
     return map;
-  }, [resolvedSteps, stepStates, resolveStepDependencyLock]);
+  }, [resolvedSteps, stepStates, stepPreviews]);
 
   const demoFundingCheck = useMemo(() => {
     return computePipelineDemoFundingCheck(
@@ -1376,7 +1204,6 @@ export function ExecutionPipelineRunner({
         amountUsd?: number;
         response?: ProtocolSimulateResponse;
         settlement?: DemoSettlement;
-        txSignature?: string;
         summaryVi?: string;
         summaryEn?: string;
       },
@@ -1385,7 +1212,8 @@ export function ExecutionPipelineRunner({
       runIdOverride?: string
     ) => {
       const nowIso = new Date().toISOString();
-      const demoPlan = isDemoMode ? pinDemoPlan(resolvedSteps, scaleFactor) : undefined;
+      if (!isDemoMode || useWorkbenchStore.getState().tradingMode !== "demo") return false;
+      const demoPlan = pinDemoPlan(resolvedSteps, scaleFactor);
       const resolvedMap: Record<
         string,
         {
@@ -1396,7 +1224,7 @@ export function ExecutionPipelineRunner({
         }
       > = {};
       for (const [idx, entry] of resolvedSteps.entries()) {
-        const live = demoPlan?.[idx].sizing ?? entry.live;
+        const live = demoPlan[idx].sizing;
         resolvedMap[entry.step.id] = {
           amountUsd: live.amountUsd,
           rangePct: live.rangePct,
@@ -1435,8 +1263,7 @@ export function ExecutionPipelineRunner({
           },
           resolvedAmounts: resolvedMap,
           executionMode: modeForRun,
-          tradingMode: isDemoMode ? "demo" : "real",
-          walletAddress: runWallet ?? undefined,
+          tradingMode: "demo",
           entryPriceUsd: resolvedPool.priceUsd || 0,
           nowIso,
         });
@@ -1473,7 +1300,6 @@ export function ExecutionPipelineRunner({
                 priceImpactPct: patch.response.priceImpactPct,
               }
             : {}),
-          ...(patch.txSignature ? { txSignature: patch.txSignature } : {}),
           ...(patch.summaryVi ? { summaryVi: patch.summaryVi } : {}),
           ...(patch.summaryEn ? { summaryEn: patch.summaryEn } : {}),
         },
@@ -1486,29 +1312,19 @@ export function ExecutionPipelineRunner({
         }
       );
 
-      if (isDemoMode) {
-        if (pendingDemoStep.current || (!storeRecord && activeRunRef.current?.id === targetId)) return false;
-        const generation = scopeGeneration.current;
-        const valid = () => generation === scopeGeneration.current && !currentPlanIssue();
-        pendingDemoStep.current = stepId;
-        try {
-          if (patch.settlement) {
-            const { before, wallet } = patch.settlement;
-            updatedRun.demoPlan ??= demoPlan;
-            if (!await useWorkbenchStore.getState().commitDemoStep(before, wallet, updatedRun, stepId, valid)) return false;
-          } else if (!await upsertStrategyRun(updatedRun, valid)) return false;
-          if (generation !== scopeGeneration.current) return false;
-        } finally {
-          if (generation === scopeGeneration.current) pendingDemoStep.current = null;
-        }
-      } else {
-        // Local persistence is separate from the status of any submitted transaction.
-        void upsertStrategyRun(updatedRun).then(saved => {
-          if (!saved) toast.warning(t(
-            "Chưa lưu được lịch sử trên thiết bị. Hãy kiểm tra trạng thái giao dịch trước khi đóng trang hoặc thử lại.",
-            "Could not save local history. Check transaction status before closing this page or retrying.",
-          ), { id: "run-history-unsaved" });
-        });
+      if (pendingDemoStep.current || (!storeRecord && activeRunRef.current?.id === targetId)) return false;
+      const generation = scopeGeneration.current;
+      const valid = () => generation === scopeGeneration.current && !currentPlanIssue();
+      pendingDemoStep.current = stepId;
+      try {
+        if (patch.settlement) {
+          const { before, wallet } = patch.settlement;
+          updatedRun.demoPlan ??= demoPlan;
+          if (!await useWorkbenchStore.getState().commitDemoStep(before, wallet, updatedRun, stepId, valid)) return false;
+        } else if (!await upsertStrategyRun(updatedRun, valid)) return false;
+        if (generation !== scopeGeneration.current) return false;
+      } finally {
+        if (generation === scopeGeneration.current) pendingDemoStep.current = null;
       }
       activeRunRef.current = updatedRun;
       setActiveRunId(updatedRun.id);
@@ -1517,13 +1333,11 @@ export function ExecutionPipelineRunner({
     [
       activeRunId,
       config,
-      runWallet,
       isDemoMode,
       resolvedPool.priceUsd,
       resolvedSteps,
       currentPlanIssue,
       upsertStrategyRun,
-      t,
     ]
   );
 
@@ -1552,8 +1366,13 @@ export function ExecutionPipelineRunner({
       error?: string;
     }> => {
       const preserveExecuted = options?.preserveExecutedStatus ?? false;
-      if (isDemoMode && stepStatesRef.current[step.id]?.demoReceipt) {
-        return { status: "executed", response: stepStatesRef.current[step.id].response };
+      if (step.protocol === "solana-audit") {
+        setAcknowledgedAuditId(null);
+        setHalt(previous => previous?.dangerStepId === step.id ? null : previous);
+      }
+      const existing = stepStatesRef.current[step.id];
+      if (existing && !canDryRun(existing)) {
+        return { status: existing.status, response: existing.response };
       }
       const issue = currentPlanIssue();
       if (issue) {
@@ -1741,6 +1560,8 @@ export function ExecutionPipelineRunner({
       const effectiveSimWallet =
         isDemoMode ? undefined : (walletAddress ?? undefined);
 
+      const controller = new AbortController();
+      simulationControllersRef.current.add(controller);
       try {
         // Reconcile cached legacy sequential Jito -> LP configs so LP dry-run quotes jitoSOL instead of SOL
         const upstreamJitoForSim =
@@ -1832,6 +1653,7 @@ export function ExecutionPipelineRunner({
             : {};
         const res = await fetch("/api/protocol-simulate", {
           method: "POST",
+          signal: controller.signal,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             protocol: step.protocol,
@@ -1851,11 +1673,12 @@ export function ExecutionPipelineRunner({
           }),
         });
 
+        if (generation !== scopeGeneration.current) return { status: "blocked" };
         const payload = (await res.json()) as ProtocolSimulateResponse & {
           error?: string;
         };
 
-        if (generation !== scopeGeneration.current || (isDemoMode && stepStatesRef.current[step.id]?.demoReceipt)) {
+        if (generation !== scopeGeneration.current || !canDryRun(stepStatesRef.current[step.id])) {
           return { status: "blocked" };
         }
         if (!res.ok) {
@@ -1934,7 +1757,7 @@ export function ExecutionPipelineRunner({
         });
         return { status: nextStatus, response: payload };
       } catch (err) {
-        if (generation !== scopeGeneration.current || (isDemoMode && stepStatesRef.current[step.id]?.demoReceipt)) {
+        if (generation !== scopeGeneration.current || !canDryRun(stepStatesRef.current[step.id])) {
           return { status: "blocked" };
         }
         const errMsg =
@@ -1958,6 +1781,8 @@ export function ExecutionPipelineRunner({
           };
         });
         return { status: "error", error: errMsg };
+      } finally {
+        simulationControllersRef.current.delete(controller);
       }
     },
     [
@@ -1973,1283 +1798,6 @@ export function ExecutionPipelineRunner({
       walletAddress,
       t,
     ]
-  );
-
-  const signMainnetSwapStep = useCallback(
-    async (
-      step: ExecutionStepSpec,
-      amountUsd: number,
-      tokenAmountUi?: number
-    ): Promise<{
-      ok: boolean;
-      submitted?: boolean;
-      txSignature?: string;
-      signature?: string;
-      lastValidBlockHeight?: number | null;
-      confirmationStatus?: "finalized" | "confirmed" | "processed" | "submitted" | "failed";
-      confirmedSlot?: number | null;
-      summaryVi?: string;
-      summaryEn?: string;
-      error?: string;
-    }> => {
-      const provider = walletProvider as SolanaInjectedProviderWithSign | null;
-      if (
-        !walletAddress ||
-        (!provider?.signAndSendTransaction &&
-          typeof provider?.signTransaction !== "function")
-      ) {
-        return {
-          ok: false,
-          error: t("Chưa kết nối ví Solana để ký", "Connect a Solana wallet to sign"),
-        };
-      }
-      setStepStates((prev) => ({
-        ...prev,
-        [step.id]: {
-          ...(prev[step.id] ?? { status: "idle" }),
-          signing: true,
-          signError: undefined,
-        },
-      }));
-
-      try {
-        const inputMint = step.inputMint || USDC_MINT;
-        const outputMint = step.outputMint || config.baseMint;
-        const slippageBps = step.slippageBps ?? 50;
-        const priorSim = stepStatesRef.current[step.id]?.response;
-        const isSell =
-          step.actionKind === "sell" ||
-          (isStableSymbol(step.outputSymbol) && !isStableSymbol(step.inputSymbol));
-
-        let amountRaw = "";
-        let inAmountUiForLog = amountUsd;
-
-        if (inputMint === USDC_MINT) {
-          amountRaw = uiAmountToRawString(amountUsd, 6);
-        } else {
-          // MEDIUM-3: Resolve authoritative token decimals (NEVER silently default unknown SPL mints to 6!)
-          const inDecimals = await resolveAuthoritativeMintDecimals(
-            inputMint,
-            priorSim,
-            "input"
-          );
-          if (inDecimals === null) {
-            throw new Error(
-              t(
-                `Không xác định được số chữ số thập phân (decimals) của ${step.inputSymbol || inputMint.slice(0, 6)} — đã dừng ký để tránh sai lệch khối lượng.`,
-                `Unable to resolve authoritative token decimals for ${step.inputSymbol || inputMint.slice(0, 6)} — signing aborted to prevent wrong amount scaling.`
-              )
-            );
-          }
-
-          if (
-            typeof tokenAmountUi === "number" &&
-            Number.isFinite(tokenAmountUi) &&
-            tokenAmountUi > 0
-          ) {
-            inAmountUiForLog = tokenAmountUi;
-            amountRaw = uiAmountToRawString(tokenAmountUi, inDecimals);
-          } else if (
-            typeof priorSim?.inAmountUi === "number" &&
-            Number.isFinite(priorSim.inAmountUi) &&
-            priorSim.inAmountUi > 0
-          ) {
-            inAmountUiForLog = priorSim.inAmountUi;
-            amountRaw = uiAmountToRawString(priorSim.inAmountUi, inDecimals);
-          } else {
-            const usdcRaw = uiAmountToRawString(amountUsd, 6);
-            const priceRes = await fetch(
-              `/api/jupiter-quote?inputMint=${encodeURIComponent(
-                USDC_MINT
-              )}&outputMint=${encodeURIComponent(
-                inputMint
-              )}&amountRaw=${encodeURIComponent(usdcRaw)}&slippageBps=50&outputDecimals=${inDecimals}`
-            );
-            const priceJson = (await priceRes.json().catch(() => ({}))) as {
-              outAmount?: string;
-              quote?: { outAmount?: string; outAmountUi?: number | null };
-            };
-            const quotedOutRaw =
-              priceJson?.quote?.outAmount ?? priceJson?.outAmount;
-            if (
-              priceRes.ok &&
-              typeof quotedOutRaw === "string" &&
-              /^\d+$/.test(quotedOutRaw) &&
-              BigInt(quotedOutRaw) > BigInt(0)
-            ) {
-              amountRaw = quotedOutRaw;
-              inAmountUiForLog =
-                typeof priceJson?.quote?.outAmountUi === "number" &&
-                Number.isFinite(priceJson.quote.outAmountUi) &&
-                priceJson.quote.outAmountUi > 0
-                  ? priceJson.quote.outAmountUi
-                  : Number(quotedOutRaw) / 10 ** inDecimals;
-            } else if (
-              inputMint === resolvedPool.baseMint &&
-              resolvedPool.priceUsd > 0
-            ) {
-              inAmountUiForLog = amountUsd / resolvedPool.priceUsd;
-              amountRaw = uiAmountToRawString(inAmountUiForLog, inDecimals);
-            }
-          }
-        }
-
-        if (!amountRaw || amountRaw === "0") {
-          throw new Error(
-            t(
-              "Không quy đổi được số lượng token đầu vào chính xác theo tỷ giá trực tiếp.",
-              "Unable to resolve exact input token raw amount from live quote."
-            )
-          );
-        }
-
-        const sanitizedOutputSymbol =
-          (step.outputSymbol || config.baseSymbol || "").trim().slice(0, 32) ||
-          undefined;
-        const outDecimals = await resolveAuthoritativeMintDecimals(
-          outputMint,
-          priorSim,
-          "output"
-        );
-        // MEDIUM-3: Always forward priorSim.outAmountRaw (or live quote fallback) for zero-TOCTOU drift protection
-        let expectedOutAmountRaw: string | undefined =
-          typeof priorSim?.outAmountRaw === "string" &&
-          /^\d+$/.test(priorSim.outAmountRaw) &&
-          BigInt(priorSim.outAmountRaw) > BigInt(0)
-            ? priorSim.outAmountRaw
-            : typeof priorSim?.outAmount === "string" &&
-                /^\d+$/.test(priorSim.outAmount) &&
-                BigInt(priorSim.outAmount) > BigInt(0)
-              ? priorSim.outAmount
-              : typeof priorSim?.outAmountUi === "number" &&
-                  Number.isFinite(priorSim.outAmountUi) &&
-                  priorSim.outAmountUi > 0 &&
-                  outDecimals !== null
-                ? uiAmountToRawString(priorSim.outAmountUi, outDecimals)
-                : undefined;
-
-        if (!expectedOutAmountRaw) {
-          try {
-            const qParams = new URLSearchParams({
-              inputMint,
-              outputMint,
-              amountRaw,
-              slippageBps: String(slippageBps),
-              ...(outDecimals !== null ? { outputDecimals: String(outDecimals) } : {}),
-            });
-            const qRes = await fetch(`/api/jupiter-quote?${qParams.toString()}`);
-            const qJson = (await qRes.json().catch(() => ({}))) as {
-              outAmount?: string;
-              quote?: { outAmount?: string } | null;
-            };
-            const qOut = qJson?.quote?.outAmount ?? qJson?.outAmount;
-            if (
-              qRes.ok &&
-              typeof qOut === "string" &&
-              /^\d+$/.test(qOut) &&
-              BigInt(qOut) > BigInt(0)
-            ) {
-              expectedOutAmountRaw = qOut;
-            }
-          } catch {
-            // Proceed cleanly if quote pre-fetch fails; /api/jupiter-swap still runs exact simulation
-          }
-        }
-
-        const res = await fetch("/api/jupiter-swap", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            inputMint,
-            outputMint,
-            amountRaw,
-            slippageBps,
-            userPublicKey: walletAddress,
-            ...(sanitizedOutputSymbol
-              ? { outputSymbol: sanitizedOutputSymbol }
-              : {}),
-            ...(expectedOutAmountRaw && /^\d+$/.test(expectedOutAmountRaw)
-              ? { expectedOutAmountRaw }
-              : {}),
-            riskOverrideConfirmed: allowDangerOverride,
-          }),
-        });
-        const swapJson = (await res.json()) as {
-          swapTransaction?: string;
-          lastValidBlockHeight?: number | null;
-          outAmount?: string;
-          priceImpactPct?: number;
-          routeLabels?: string[];
-          error?: string;
-        };
-        if (!res.ok || !swapJson.swapTransaction) {
-          throw new Error(
-            swapJson.error || `Swap builder returned HTTP ${res.status}`
-          );
-        }
-
-        // Client-side guard against adverse live quote drift between pre-flight simulation and signing
-        const simOutRawStr = expectedOutAmountRaw ?? null;
-        const liveOutRawStr =
-          typeof swapJson.outAmount === "string" && /^\d+$/.test(swapJson.outAmount)
-            ? swapJson.outAmount
-            : null;
-        if (simOutRawStr && liveOutRawStr) {
-          const simOutBig = BigInt(simOutRawStr);
-          const liveOutBig = BigInt(liveOutRawStr);
-          if (simOutBig > BigInt(0) && liveOutBig > BigInt(0) && liveOutBig < simOutBig) {
-            const maxDriftBps = Math.min(9_999, Math.max(0, Math.round(slippageBps + 50)));
-            const dropNumer = (simOutBig - liveOutBig) * BigInt(10_000);
-            if (dropNumer > simOutBig * BigInt(maxDriftBps)) {
-              const dropBps = Number(dropNumer / simOutBig);
-              const dropPctStr = (dropBps / 100).toFixed(2);
-              const tolPctStr = (maxDriftBps / 100).toFixed(2);
-              throw new Error(
-                t(
-                  `Báo giá thực tế vừa sụt giảm ${dropPctStr}% so với mô phỏng (vượt ngưỡng cho phép ${tolPctStr}%) — đã tự hủy ký giao dịch để bảo vệ ví.`,
-                  `Live swap output dropped ${dropPctStr}% below simulated quote (exceeds ${tolPctStr}% tolerance) — signing aborted to protect wallet.`
-                )
-              );
-            }
-          }
-        }
-
-        const versionedTx = VersionedTransaction.deserialize(
-          base64ToBytes(swapJson.swapTransaction)
-        );
-        let signature = "";
-        if (provider.signAndSendTransaction) {
-          const signed = await provider.signAndSendTransaction(versionedTx);
-          signature =
-            typeof signed === "string"
-              ? signed
-              : signed && typeof signed === "object" && "signature" in signed
-                ? String(signed.signature)
-                : "";
-        } else if (typeof provider.signTransaction === "function") {
-          const walletSignedRaw = await provider.signTransaction(versionedTx);
-          const signedTx =
-            walletSignedRaw instanceof Uint8Array
-              ? VersionedTransaction.deserialize(walletSignedRaw)
-              : walletSignedRaw;
-          const sendRes = await fetch("/api/solana-send", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              signedTransactionBase64: bytesToBase64(signedTx.serialize()),
-              skipPreflight: false,
-            }),
-          });
-          const sendJson = (await sendRes.json().catch(() => ({}))) as {
-            ok?: boolean;
-            signature?: string;
-            error?: string;
-          };
-          if (!sendRes.ok || !sendJson.ok || !sendJson.signature) {
-            throw new Error(
-              sendJson.error ||
-                `Transaction broadcast failed (HTTP ${sendRes.status})`
-            );
-          }
-          signature = sendJson.signature;
-        }
-
-        if (!signature) {
-          throw new Error(
-            t(
-              "Ví không trả về chữ ký giao dịch.",
-              "Wallet did not return a transaction signature."
-            )
-          );
-        }
-
-        const priorRes = stepStatesRef.current[step.id]?.response;
-        const txLastValidBh =
-          typeof swapJson.lastValidBlockHeight === "number" &&
-          Number.isFinite(swapJson.lastValidBlockHeight)
-            ? swapJson.lastValidBlockHeight
-            : null;
-
-        setStepStates((prev) => ({
-          ...prev,
-          [step.id]: {
-            ...(prev[step.id] ?? { status: "running" }),
-            status: "running",
-            signing: true,
-            txSignature: signature,
-            lastValidBlockHeight: txLastValidBh,
-            executedSummaryVi: "Đã gửi giao dịch — đang chờ xác nhận...",
-            executedSummaryEn: "Submitted — awaiting confirmation...",
-          },
-        }));
-
-        // HIGH-1: Poll /api/solana-confirm up to ~30s passing lastValidBlockHeight
-        const pollRes = await pollSolanaConfirmation(signature, {
-          lastValidBlockHeight: txLastValidBh,
-          maxAttempts: MAINNET_CONFIRM_MAX_ATTEMPTS,
-          intervalMs: MAINNET_CONFIRM_POLL_INTERVAL_MS,
-          fallbackSlot: priorRes?.slot ?? null,
-        });
-        const confirmedSlot = pollRes.slot;
-        const confirmationStatus:
-          | "finalized"
-          | "confirmed"
-          | "processed"
-          | "submitted"
-          | "failed" =
-          pollRes.status === "expired" ? "failed" : pollRes.status;
-        const confirmErrText = pollRes.errText;
-
-        const fallbackOutUi =
-          liveOutRawStr && outDecimals !== null
-            ? Number(liveOutRawStr) / 10 ** outDecimals
-            : 0;
-        recordLiveTrade({
-          id: `live_${Date.now().toString(36)}`,
-          walletAddress,
-          side: isSell ? "sell" : "buy",
-          mint: isSell ? inputMint : outputMint,
-          symbol: isSell
-            ? step.inputSymbol || config.baseSymbol
-            : step.outputSymbol || config.baseSymbol,
-          inAmountUi: inAmountUiForLog,
-          inSymbol: step.inputSymbol || "USDC",
-          outAmountUi: priorRes?.outAmountUi ?? fallbackOutUi,
-          outSymbol: step.outputSymbol || config.baseSymbol,
-          notionalUsd: amountUsd,
-          priceImpactPct:
-            priorRes?.priceImpactPct ?? swapJson.priceImpactPct ?? 0,
-          routeLabels:
-            priorRes?.programsInvoked && priorRes.programsInvoked.length > 0
-              ? priorRes.programsInvoked
-              : swapJson.routeLabels && swapJson.routeLabels.length > 0
-                ? swapJson.routeLabels
-                : ["Jupiter v6"],
-          signature,
-          mainnetSlot: confirmedSlot,
-          unitsConsumed: priorRes?.unitsConsumed ?? null,
-          confirmationStatus,
-          timestamp: new Date().toISOString(),
-        });
-        requestWalletRefresh();
-
-        if (pollRes.status === "failed" || pollRes.status === "expired") {
-          const failMsgVi =
-            pollRes.status === "expired"
-              ? "Blockhash giao dịch đã hết hạn trước khi xác nhận — quy trình đã dừng."
-              : confirmErrText
-                ? `Giao dịch bị revert khi xác nhận: ${confirmErrText}`
-                : "Giao dịch thất bại khi xác nhận — quy trình đã dừng để bảo vệ vốn.";
-          const failMsgEn =
-            pollRes.status === "expired"
-              ? "Transaction blockhash expired before confirmation — pipeline halted."
-              : confirmErrText
-                ? `Transaction reverted during confirmation: ${confirmErrText}`
-                : "Transaction reverted during confirmation — pipeline halted.";
-          const failMsg = isVi ? failMsgVi : failMsgEn;
-          const failState: StepRunState = {
-            ...(stepStatesRef.current[step.id] ?? { status: "error" }),
-            status: "error",
-            signing: false,
-            executing: false,
-            txSignature: signature,
-            lastValidBlockHeight: txLastValidBh,
-            signError: failMsg,
-            executedSummaryVi: failMsgVi,
-            executedSummaryEn: failMsgEn,
-          };
-          stepStatesRef.current = { ...stepStatesRef.current, [step.id]: failState };
-          setStepStates((prev) => ({ ...prev, [step.id]: failState }));
-          return {
-            ok: false,
-            txSignature: signature,
-            signature,
-            lastValidBlockHeight: txLastValidBh,
-            confirmationStatus: "failed",
-            confirmedSlot,
-            summaryVi: failMsgVi,
-            summaryEn: failMsgEn,
-            error: failMsg,
-          };
-        }
-
-        const amtStr = Math.round(amountUsd).toLocaleString("en-US");
-        const slotPart =
-          confirmedSlot !== null
-            ? ` · Slot #${confirmedSlot.toLocaleString("en-US")}`
-            : "";
-        const isConfirmedOnChain =
-          pollRes.status === "finalized" || pollRes.status === "confirmed";
-
-        // HIGH-1: NEVER mark unconfirmed "submitted"/"processed" TXs as "executed"!
-        if (!isConfirmedOnChain) {
-          const pendingVi = `Đã gửi Swap $${amtStr} · Chờ xác nhận${slotPart}`;
-          const pendingEn = `Submitted $${amtStr} swap · Pending confirmation${slotPart}`;
-          const pendingErr = isVi ? pendingVi : pendingEn;
-          const submittedState: StepRunState = {
-            ...(stepStatesRef.current[step.id] ?? { status: "submitted" }),
-            status: "submitted",
-            signing: false,
-            executing: false,
-            txSignature: signature,
-            lastValidBlockHeight: txLastValidBh,
-            signError: undefined,
-            error: undefined,
-            executedSummaryVi: pendingVi,
-            executedSummaryEn: pendingEn,
-          };
-          stepStatesRef.current = {
-            ...stepStatesRef.current,
-            [step.id]: submittedState,
-          };
-          setStepStates((prev) => ({ ...prev, [step.id]: submittedState }));
-          toast.warning(
-            t(
-              "Đã gửi giao dịch · Chờ xác nhận",
-              "TX Submitted · Pending Confirmation"
-            ),
-            {
-              description: t(
-                `TX ${signature.slice(0, 8)}…${signature.slice(-6)} chưa đạt finality sau ~30s — bấm "Kiểm tra xác nhận" hoặc kiểm tra Solscan trước khi tiếp tục.`,
-                `TX ${signature.slice(0, 8)}…${signature.slice(-6)} has not finalized after ~30s — click "Check finality" or verify on Solscan before continuing.`
-              ),
-            }
-          );
-          return {
-            ok: false,
-            submitted: true,
-            txSignature: signature,
-            signature,
-            lastValidBlockHeight: txLastValidBh,
-            confirmationStatus,
-            confirmedSlot,
-            summaryVi: pendingVi,
-            summaryEn: pendingEn,
-            error: pendingErr,
-          };
-        }
-
-        const summaryVi = `Đã xác nhận Swap $${amtStr}${slotPart}`;
-        const summaryEn = `Confirmed $${amtStr} swap${slotPart}`;
-        const confirmedState: StepRunState = {
-          ...(stepStatesRef.current[step.id] ?? { status: "executed" }),
-          status: "executed",
-          signing: false,
-          executing: false,
-          txSignature: signature,
-          lastValidBlockHeight: txLastValidBh,
-          signError: undefined,
-          error: undefined,
-          executedAmountUsd: amountUsd,
-          executedSummaryVi: summaryVi,
-          executedSummaryEn: summaryEn,
-        };
-        stepStatesRef.current = {
-          ...stepStatesRef.current,
-          [step.id]: confirmedState,
-        };
-        setStepStates((prev) => ({ ...prev, [step.id]: confirmedState }));
-        return {
-          ok: true,
-          txSignature: signature,
-          signature,
-          lastValidBlockHeight: txLastValidBh,
-          confirmationStatus,
-          confirmedSlot,
-          summaryVi,
-          summaryEn,
-        };
-      } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : t(
-                "Đã hủy hoặc từ chối ký trên ví",
-                "Swap cancelled or rejected in wallet"
-              );
-        setStepStates((prev) => ({
-          ...prev,
-          [step.id]: {
-            ...(prev[step.id] ?? { status: "error" }),
-            status: "error",
-            signing: false,
-            executing: false,
-            signError: msg,
-          },
-        }));
-        return { ok: false, error: msg };
-      }
-    },
-    [
-      allowDangerOverride,
-      walletAddress,
-      walletProvider,
-      config.baseMint,
-      config.baseSymbol,
-      isVi,
-      resolvedPool.baseMint,
-      resolvedPool.priceUsd,
-      resolveAuthoritativeMintDecimals,
-      recordLiveTrade,
-      requestWalletRefresh,
-      t,
-    ]
-  );
-
-  /**
-   * Builds, preflight-verifies, signs, and confirms REAL Solana Mainnet transactions
-   * via `POST /api/protocol-tx` for Jito, Kamino, Orca, Raydium, and Meteora.
-   * Ephemeral LP position keypairs (Orca/Meteora/Raydium) are generated strictly client-side,
-   * signed AFTER the wallet provider's `signTransaction` (preventing Lighthouse/priority-fee
-   * mutation hazards), and submitted via `POST /api/solana-send`.
-   */
-  const signMainnetProtocolStep = useCallback(
-    async (
-      step: ExecutionStepSpec,
-      live: {
-        amountUsd: number;
-        rangePct?: number;
-        lowerRangePct?: number;
-        upperRangePct?: number;
-        tokenAmountUi?: number;
-        collateralAmountUsd?: number;
-      },
-      options?: {
-        overrideAmountUsd?: number;
-        overrideTokenAmountUi?: number;
-        overrideCollateralAmountUsd?: number;
-      }
-    ): Promise<{
-      ok: boolean;
-      submitted?: boolean;
-      txSignature?: string;
-      signature?: string;
-      lastValidBlockHeight?: number | null;
-      confirmationStatus?: "finalized" | "confirmed" | "processed" | "submitted" | "failed";
-      confirmedSlot?: number | null;
-      summaryVi?: string;
-      summaryEn?: string;
-      error?: string;
-    }> => {
-      const provider = walletProvider as SolanaInjectedProviderWithSign | null;
-      if (
-        !walletAddress ||
-        (!provider?.signAndSendTransaction &&
-          typeof provider?.signTransaction !== "function")
-      ) {
-        return {
-          ok: false,
-          error: t("Chưa kết nối ví Solana để ký", "Connect a Solana wallet to sign"),
-        };
-      }
-      if (
-        step.protocol !== "jito" &&
-        step.protocol !== "kamino" &&
-        step.protocol !== "orca" &&
-        step.protocol !== "raydium" &&
-        step.protocol !== "meteora"
-      ) {
-        return {
-          ok: false,
-          error: t("Giao thức không hỗ trợ ký trực tiếp", "Protocol does not support direct TX signing"),
-        };
-      }
-
-      setStepStates((prev) => ({
-        ...prev,
-        [step.id]: {
-          ...(prev[step.id] ?? { status: "idle" }),
-          signing: true,
-          signError: undefined,
-        },
-      }));
-
-      try {
-        const effectiveAmountUsd = Math.max(
-          1,
-          Math.round((options?.overrideAmountUsd ?? live.amountUsd) * 100) / 100
-        );
-        const tokenAmountUi =
-          options?.overrideTokenAmountUi ?? live.tokenAmountUi ?? step.tokenAmountUi;
-        const hasTokenQty =
-          typeof tokenAmountUi === "number" &&
-          Number.isFinite(tokenAmountUi) &&
-          tokenAmountUi > 0;
-
-        // HIGH-4: Generate client-side ephemeral positionMint for Orca, Meteora, AND Raydium CLMM LP deposits
-        const needsClientPositionKp =
-          (step.protocol === "orca" ||
-            step.protocol === "meteora" ||
-            step.protocol === "raydium") &&
-          step.actionKind !== "lp-withdraw";
-        const ephemeralPositionKp = needsClientPositionKp
-          ? Keypair.generate()
-          : null;
-
-        const isClmmProtocol =
-          step.protocol === "orca" ||
-          step.protocol === "raydium" ||
-          step.protocol === "meteora";
-        const effectiveInputMint = step.inputMint || USDC_MINT;
-        const rawTargetOutputMint =
-          step.protocol === "kamino"
-            ? step.outputMint || USDC_MINT
-            : step.outputMint || config.baseMint;
-        const usesSecondaryMintPair = Boolean(
-          isClmmProtocol &&
-            step.secondaryInputMint &&
-            effectiveInputMint &&
-            rawTargetOutputMint === effectiveInputMint &&
-            step.secondaryInputMint !== effectiveInputMint
-        );
-        const targetOutputMint = usesSecondaryMintPair
-          ? step.secondaryInputMint!
-          : rawTargetOutputMint;
-        const isNonUsdSecondaryPair =
-          usesSecondaryMintPair && step.secondaryInputMint !== USDC_MINT;
-        const explicitStepPoolMatchesPair = Boolean(
-          step.poolAddress?.trim() &&
-            (!resolvedPool.address ||
-              step.poolAddress.trim() !== resolvedPool.address ||
-              ((resolvedPool.baseMint === effectiveInputMint &&
-                (resolvedPool.quoteMint || USDC_MINT) === targetOutputMint) ||
-                (resolvedPool.baseMint === targetOutputMint &&
-                  (resolvedPool.quoteMint || USDC_MINT) === effectiveInputMint)))
-        );
-        const safePoolAddress = isNonUsdSecondaryPair
-          ? explicitStepPoolMatchesPair
-            ? step.poolAddress?.trim() || undefined
-            : undefined
-          : resolveSafePoolAddressForMint(
-              usesSecondaryMintPair ? rawTargetOutputMint : targetOutputMint,
-              step.poolAddress
-            );
-        const mappedActionKind =
-          step.protocol === "kamino" && step.actionKind === "lp-withdraw"
-            ? "kamino-withdraw"
-            : step.actionKind === "kamino-collateral"
-              ? "kamino-borrow"
-              : step.actionKind;
-        const effectiveCollateralUsd =
-          options?.overrideCollateralAmountUsd ??
-          live.collateralAmountUsd ??
-          step.collateralAmountUsd;
-
-        const protocolTxPayload = {
-          protocol: step.protocol,
-          ...(mappedActionKind &&
-          mappedActionKind !== "audit" &&
-          mappedActionKind !== "hold" &&
-          mappedActionKind !== "external-manual"
-            ? { actionKind: mappedActionKind }
-            : {}),
-          userPublicKey: walletAddress,
-          inputMint: effectiveInputMint,
-          outputMint: targetOutputMint,
-          outputSymbol: (step.outputSymbol || config.baseSymbol || "").trim().slice(0, 32) || undefined,
-          ...(safePoolAddress ? { poolAddress: safePoolAddress } : {}),
-          ...(ephemeralPositionKp
-            ? { positionMint: ephemeralPositionKp.publicKey.toBase58() }
-            : {}),
-          amountUsd: effectiveAmountUsd,
-          ...(hasTokenQty ? { inputAmountUi: tokenAmountUi } : {}),
-          ...(step.protocol === "kamino" && isKaminoBorrowAction(step)
-            ? {
-                borrowAmountUsd: effectiveAmountUsd,
-                ...(hasTokenQty ? { collateralAmountUi: tokenAmountUi } : {}),
-                ...(typeof effectiveCollateralUsd === "number" &&
-                Number.isFinite(effectiveCollateralUsd) &&
-                effectiveCollateralUsd > 0
-                  ? { collateralAmountUsd: effectiveCollateralUsd }
-                  : {}),
-              }
-            : {}),
-          rangePct: live.rangePct ?? step.rangePct,
-          lowerRangePct: live.lowerRangePct ?? step.lowerRangePct,
-          upperRangePct: live.upperRangePct ?? step.upperRangePct,
-          slippageBps: Math.max(10, Math.min(500, step.slippageBps ?? 50)),
-          riskOverrideConfirmed: allowDangerOverride,
-          dryRunMode: false,
-        };
-
-        const fetchProtocolTxBundle = async (): Promise<ProtocolTxResponse> => {
-          const txRes = await fetch("/api/protocol-tx", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(protocolTxPayload),
-          });
-          const txJson = (await txRes.json()) as ProtocolTxResponse & { error?: string };
-          if (
-            !txRes.ok ||
-            !txJson.ok ||
-            !Array.isArray(txJson.transactions) ||
-            txJson.transactions.length === 0 ||
-            !txJson.simulation?.targetProgramInvoked
-          ) {
-            throw new Error(
-              txJson.error ||
-                txJson.simulation?.errSummary ||
-                txJson.warningVi ||
-                `Protocol transaction builder returned HTTP ${txRes.status}`
-            );
-          }
-          return txJson;
-        };
-
-        const isKaminoSetupTx = (tx?: BuiltProtocolTransaction): boolean => {
-          if (!tx) return false;
-          const labelCombined = `${tx.labelEn ?? ""} ${tx.labelVi ?? ""}`;
-          return /setup|khởi tạo/i.test(labelCombined) || /\b1\/2\b/.test(labelCombined);
-        };
-
-        let activeTxJson = await fetchProtocolTxBundle();
-
-        type PollStatus =
-          | "finalized"
-          | "confirmed"
-          | "processed"
-          | "submitted"
-          | "failed"
-          | "expired";
-        const execProgress: {
-          lastSignature: string;
-          lastValidBh: number | null;
-          lastPollStatus: PollStatus;
-          confirmedSlot: number | null;
-          confirmErrText: string | null;
-        } = {
-          lastSignature: "",
-          lastValidBh: null,
-          lastPollStatus: "submitted",
-          confirmedSlot: activeTxJson.simulation.slot ?? null,
-          confirmErrText: null,
-        };
-
-        const signBroadcastAndConfirmTx = async (
-          builtTx: BuiltProtocolTransaction
-        ): Promise<boolean> => {
-          const versionedTx = VersionedTransaction.deserialize(
-            base64ToBytes(builtTx.transactionBase64)
-          );
-          const needsEphemeralSign = Boolean(
-            ephemeralPositionKp &&
-              Array.isArray(builtTx.requiredClientSigners) &&
-              builtTx.requiredClientSigners.includes(
-                ephemeralPositionKp.publicKey.toBase58()
-              )
-          );
-
-          let signature = "";
-          if (needsEphemeralSign && ephemeralPositionKp) {
-            // HIGH-4: Prefer walletProvider.signTransaction FIRST, THEN ephemeralPositionKp signs,
-            // THEN broadcast via POST /api/solana-send so wallet Lighthouse/priority-fee mutations
-            // NEVER invalidate the ephemeral keypair's signature!
-            if (typeof provider.signTransaction === "function") {
-              const walletSignedRaw = await provider.signTransaction(versionedTx);
-              const walletSignedTx =
-                walletSignedRaw instanceof Uint8Array
-                  ? VersionedTransaction.deserialize(walletSignedRaw)
-                  : walletSignedRaw;
-              walletSignedTx.sign([ephemeralPositionKp]);
-              const signedTxBase64 = bytesToBase64(walletSignedTx.serialize());
-              const sendRes = await fetch("/api/solana-send", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  signedTransactionBase64: signedTxBase64,
-                  skipPreflight: false,
-                }),
-              });
-              const sendJson = (await sendRes.json().catch(() => ({}))) as {
-                ok?: boolean;
-                signature?: string;
-                endpoint?: string;
-                error?: string;
-                code?: string;
-              };
-              if (!sendRes.ok || !sendJson.ok || !sendJson.signature) {
-                throw new Error(
-                  sendJson.error ||
-                    `Transaction broadcast failed (HTTP ${sendRes.status})`
-                );
-              }
-              signature = sendJson.signature;
-            } else if (provider.signAndSendTransaction) {
-              // Fallback ONLY when wallet provider does not implement signTransaction
-              versionedTx.sign([ephemeralPositionKp]);
-              const signed = await provider.signAndSendTransaction(versionedTx);
-              signature =
-                typeof signed === "string"
-                  ? signed
-                  : signed && typeof signed === "object" && "signature" in signed
-                    ? String(signed.signature)
-                    : "";
-            }
-          } else if (provider.signAndSendTransaction) {
-            const signed = await provider.signAndSendTransaction(versionedTx);
-            signature =
-              typeof signed === "string"
-                ? signed
-                : signed && typeof signed === "object" && "signature" in signed
-                  ? String(signed.signature)
-                  : "";
-          } else if (typeof provider.signTransaction === "function") {
-            const walletSignedRaw = await provider.signTransaction(versionedTx);
-            const walletSignedTx =
-              walletSignedRaw instanceof Uint8Array
-                ? VersionedTransaction.deserialize(walletSignedRaw)
-                : walletSignedRaw;
-            const sendRes = await fetch("/api/solana-send", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                signedTransactionBase64: bytesToBase64(walletSignedTx.serialize()),
-                skipPreflight: false,
-              }),
-            });
-            const sendJson = (await sendRes.json().catch(() => ({}))) as {
-              ok?: boolean;
-              signature?: string;
-              error?: string;
-            };
-            if (!sendRes.ok || !sendJson.ok || !sendJson.signature) {
-              throw new Error(
-                sendJson.error ||
-                  `Transaction broadcast failed (HTTP ${sendRes.status})`
-              );
-            }
-            signature = sendJson.signature;
-          }
-
-          if (!signature) {
-            throw new Error(
-              t(
-                "Ví không trả về chữ ký giao dịch.",
-                "Wallet did not return a transaction signature."
-              )
-            );
-          }
-          execProgress.lastSignature = signature;
-          execProgress.lastValidBh =
-            typeof builtTx.lastValidBlockHeight === "number" &&
-            Number.isFinite(builtTx.lastValidBlockHeight)
-              ? builtTx.lastValidBlockHeight
-              : null;
-
-          setStepStates((prev) => ({
-            ...prev,
-            [step.id]: {
-              ...(prev[step.id] ?? { status: "running" }),
-              status: "running",
-              signing: true,
-              txSignature: signature,
-              lastValidBlockHeight: execProgress.lastValidBh,
-              executedSummaryVi: "Đã gửi giao dịch — đang chờ xác nhận...",
-              executedSummaryEn: "Submitted — awaiting confirmation...",
-            },
-          }));
-
-          // HIGH-1: Poll /api/solana-confirm up to ~30s passing lastValidBlockHeight
-          const pollRes = await pollSolanaConfirmation(signature, {
-            lastValidBlockHeight: execProgress.lastValidBh,
-            maxAttempts: MAINNET_CONFIRM_MAX_ATTEMPTS,
-            intervalMs: MAINNET_CONFIRM_POLL_INTERVAL_MS,
-            fallbackSlot: execProgress.confirmedSlot,
-          });
-          execProgress.lastPollStatus = pollRes.status;
-          execProgress.confirmedSlot = pollRes.slot;
-          execProgress.confirmErrText = pollRes.errText;
-
-          return pollRes.status === "confirmed" || pollRes.status === "finalized";
-        };
-
-        // MEDIUM-3: For Kamino 2-TX Setup + Action bundles, after TX #1 (Setup) confirms on-chain,
-        // rebuild & preflight-simulate the main deposit/borrow TX via POST /api/protocol-tx so it uses
-        // a FRESH recentBlockhash and fresh post-setup on-chain obligation state.
-        const isKaminoSetupSplit =
-          step.protocol === "kamino" &&
-          activeTxJson.transactions.length > 1 &&
-          isKaminoSetupTx(activeTxJson.transactions[0]);
-
-        if (isKaminoSetupSplit) {
-          const setupConfirmed = await signBroadcastAndConfirmTx(
-            activeTxJson.transactions[0]
-          );
-          if (setupConfirmed) {
-            setStepStates((prev) => ({
-              ...prev,
-              [step.id]: {
-                ...(prev[step.id] ?? { status: "running" }),
-                status: "running",
-                signing: true,
-                executedSummaryVi:
-                  "Đã khởi tạo tài khoản Kamino (1/2) — đang tạo giao dịch chính với blockhash mới...",
-                executedSummaryEn:
-                  "Kamino account setup confirmed (1/2) — rebuilding main transaction with fresh blockhash...",
-              },
-            }));
-            const rebuiltTxJson = await fetchProtocolTxBundle();
-            activeTxJson = rebuiltTxJson;
-            execProgress.confirmedSlot =
-              rebuiltTxJson.simulation.slot ?? execProgress.confirmedSlot;
-            const remainingTxs =
-              rebuiltTxJson.transactions.length > 1 &&
-              isKaminoSetupTx(rebuiltTxJson.transactions[0])
-                ? rebuiltTxJson.transactions.slice(1)
-                : rebuiltTxJson.transactions;
-            for (const nextTx of remainingTxs) {
-              const confirmed = await signBroadcastAndConfirmTx(nextTx);
-              if (!confirmed) break;
-            }
-          }
-        } else {
-          for (const builtTx of activeTxJson.transactions) {
-            // Halt immediately if a TX in a multi-TX bundle fails, expires, OR hasn't reached confirmed/finalized
-            const confirmed = await signBroadcastAndConfirmTx(builtTx);
-            if (!confirmed) break;
-          }
-        }
-
-        const {
-          lastSignature,
-          lastValidBh,
-          lastPollStatus,
-          confirmedSlot,
-          confirmErrText,
-        } = execProgress;
-
-        const confirmationStatus:
-          | "finalized"
-          | "confirmed"
-          | "processed"
-          | "submitted"
-          | "failed" =
-          lastPollStatus === "expired" ? "failed" : lastPollStatus;
-
-        recordLiveTrade({
-          id: `live_${step.protocol}_${Date.now().toString(36)}`,
-          walletAddress,
-          side: step.actionKind === "unstake" || step.actionKind === "lp-withdraw" ? "sell" : "buy",
-          mint: targetOutputMint,
-          symbol: step.outputSymbol || config.baseSymbol,
-          inAmountUi: activeTxJson.inAmountUi ?? effectiveAmountUsd,
-          inSymbol: step.inputSymbol || "SOL",
-          outAmountUi: activeTxJson.outAmountUi ?? 0,
-          outSymbol: activeTxJson.outSymbol || step.outputSymbol || config.baseSymbol,
-          notionalUsd: effectiveAmountUsd,
-          priceImpactPct: activeTxJson.priceImpactPct ?? 0,
-          routeLabels:
-            activeTxJson.simulation.programsInvoked.length > 0
-              ? activeTxJson.simulation.programsInvoked
-              : [PROTOCOL_DISPLAY_LABELS[step.protocol]],
-          signature: lastSignature,
-          mainnetSlot: confirmedSlot,
-          unitsConsumed: activeTxJson.simulation.unitsConsumed ?? null,
-          confirmationStatus,
-          timestamp: new Date().toISOString(),
-        });
-        requestWalletRefresh();
-
-        const protoName = PROTOCOL_DISPLAY_LABELS[step.protocol];
-        if (lastPollStatus === "failed" || lastPollStatus === "expired") {
-          const failMsgVi =
-            lastPollStatus === "expired"
-              ? `Blockhash giao dịch ${protoName} đã hết hạn trước khi xác nhận.`
-              : confirmErrText
-                ? `Giao dịch ${protoName} bị revert: ${confirmErrText}`
-                : `Giao dịch ${protoName} thất bại.`;
-          const failMsgEn =
-            lastPollStatus === "expired"
-              ? `${protoName} transaction blockhash expired before confirmation.`
-              : confirmErrText
-                ? `${protoName} transaction reverted: ${confirmErrText}`
-                : `${protoName} transaction failed.`;
-          const failMsg = isVi ? failMsgVi : failMsgEn;
-          const failState: StepRunState = {
-            ...(stepStatesRef.current[step.id] ?? { status: "error" }),
-            status: "error",
-            signing: false,
-            executing: false,
-            txSignature: lastSignature || undefined,
-            lastValidBlockHeight: lastValidBh,
-            signError: failMsg,
-            executedSummaryVi: failMsgVi,
-            executedSummaryEn: failMsgEn,
-          };
-          stepStatesRef.current = { ...stepStatesRef.current, [step.id]: failState };
-          setStepStates((prev) => ({ ...prev, [step.id]: failState }));
-          return {
-            ok: false,
-            txSignature: lastSignature || undefined,
-            signature: lastSignature || undefined,
-            lastValidBlockHeight: lastValidBh,
-            confirmationStatus: "failed",
-            confirmedSlot,
-            summaryVi: failMsgVi,
-            summaryEn: failMsgEn,
-            error: failMsg,
-          };
-        }
-
-        const slotPart =
-          confirmedSlot !== null
-            ? ` · Slot #${confirmedSlot.toLocaleString("en-US")}`
-            : "";
-        const isConfirmedOnChain =
-          lastPollStatus === "finalized" || lastPollStatus === "confirmed";
-
-        // HIGH-1: NEVER mark unconfirmed "submitted"/"processed" TXs as "executed"!
-        if (!isConfirmedOnChain) {
-          const pendingVi = `Đã gửi ${protoName} · Chờ xác nhận${slotPart}`;
-          const pendingEn = `Submitted ${protoName} · Pending confirmation${slotPart}`;
-          const pendingErr = isVi ? pendingVi : pendingEn;
-          const submittedState: StepRunState = {
-            ...(stepStatesRef.current[step.id] ?? { status: "submitted" }),
-            status: "submitted",
-            signing: false,
-            executing: false,
-            txSignature: lastSignature || undefined,
-            lastValidBlockHeight: lastValidBh,
-            signError: undefined,
-            error: undefined,
-            executedSummaryVi: pendingVi,
-            executedSummaryEn: pendingEn,
-          };
-          stepStatesRef.current = {
-            ...stepStatesRef.current,
-            [step.id]: submittedState,
-          };
-          setStepStates((prev) => ({ ...prev, [step.id]: submittedState }));
-          toast.warning(
-            t(
-              `Đã gửi ${protoName} · Chờ xác nhận`,
-              `${protoName} TX Submitted · Pending Confirmation`
-            ),
-            {
-              description: lastSignature
-                ? t(
-                    `TX ${lastSignature.slice(0, 8)}…${lastSignature.slice(-6)} chưa đạt finality sau ~30s — bấm "Kiểm tra xác nhận" hoặc xem Solscan trước khi chạy bước tiếp theo.`,
-                    `TX ${lastSignature.slice(0, 8)}…${lastSignature.slice(-6)} has not finalized after ~30s — click "Check finality" or inspect Solscan before continuing.`
-                  )
-                : pendingErr,
-            }
-          );
-          return {
-            ok: false,
-            submitted: true,
-            txSignature: lastSignature || undefined,
-            signature: lastSignature || undefined,
-            lastValidBlockHeight: lastValidBh,
-            confirmationStatus,
-            confirmedSlot,
-            summaryVi: pendingVi,
-            summaryEn: pendingEn,
-            error: pendingErr,
-          };
-        }
-
-        const summaryVi = `Đã xác nhận ${protoName}${slotPart}`;
-        const summaryEn = `Confirmed ${protoName}${slotPart}`;
-        const confirmedState: StepRunState = {
-          ...(stepStatesRef.current[step.id] ?? { status: "executed" }),
-          status: "executed",
-          signing: false,
-          executing: false,
-          txSignature: lastSignature || undefined,
-          lastValidBlockHeight: lastValidBh,
-          signError: undefined,
-          error: undefined,
-          executedAmountUsd: effectiveAmountUsd,
-          executedSummaryVi: summaryVi,
-          executedSummaryEn: summaryEn,
-        };
-        stepStatesRef.current = {
-          ...stepStatesRef.current,
-          [step.id]: confirmedState,
-        };
-        setStepStates((prev) => ({ ...prev, [step.id]: confirmedState }));
-
-        return {
-          ok: true,
-          txSignature: lastSignature || undefined,
-          signature: lastSignature || undefined,
-          lastValidBlockHeight: lastValidBh,
-          confirmationStatus,
-          confirmedSlot,
-          summaryVi,
-          summaryEn,
-        };
-      } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : t(
-                "Đã hủy hoặc từ chối ký giao dịch trên ví",
-                "Protocol transaction cancelled or rejected in wallet"
-              );
-        setStepStates((prev) => ({
-          ...prev,
-          [step.id]: {
-            ...(prev[step.id] ?? { status: "error" }),
-            status: "error",
-            signing: false,
-            executing: false,
-            signError: msg,
-          },
-        }));
-        return { ok: false, error: msg };
-      }
-    },
-    [
-      allowDangerOverride,
-      config.baseMint,
-      config.baseSymbol,
-      isVi,
-      recordLiveTrade,
-      requestWalletRefresh,
-      resolvedPool.address,
-      resolvedPool.baseMint,
-      resolvedPool.quoteMint,
-      resolveSafePoolAddressForMint,
-      t,
-      walletAddress,
-      walletProvider,
-    ]
-  );
-
-  const recheckSubmittedStepConfirmation = useCallback(
-    async (step: ExecutionStepSpec, liveAmountUsd: number) => {
-      const curState = stepStatesRef.current[step.id];
-      const signature = curState?.txSignature;
-      if (!signature || curState?.checkingConfirm) return;
-
-      setStepStates((prev) => ({
-        ...prev,
-        [step.id]: {
-          ...(prev[step.id] ?? { status: "submitted" }),
-          checkingConfirm: true,
-        },
-      }));
-
-      try {
-        const pollRes = await pollSolanaConfirmation(signature, {
-          lastValidBlockHeight: curState.lastValidBlockHeight ?? null,
-          maxAttempts: 3,
-          intervalMs: 1_500,
-          initialDelayMs: 0,
-          fallbackSlot: curState.response?.slot ?? null,
-        });
-        const protoName = PROTOCOL_DISPLAY_LABELS[step.protocol];
-        const slotPart =
-          pollRes.slot !== null
-            ? ` · Slot #${pollRes.slot.toLocaleString("en-US")}`
-            : "";
-
-        if (pollRes.status === "confirmed" || pollRes.status === "finalized") {
-          const summaryVi = `Đã xác nhận ${protoName}${slotPart}`;
-          const summaryEn = `Confirmed ${protoName}${slotPart}`;
-          const doneState: StepRunState = {
-            ...(stepStatesRef.current[step.id] ?? { status: "executed" }),
-            status: "executed",
-            checkingConfirm: false,
-            signing: false,
-            executing: false,
-            signError: undefined,
-            error: undefined,
-            executedAmountUsd: liveAmountUsd,
-            executedSummaryVi: summaryVi,
-            executedSummaryEn: summaryEn,
-          };
-          stepStatesRef.current = {
-            ...stepStatesRef.current,
-            [step.id]: doneState,
-          };
-          setStepStates((prev) => ({ ...prev, [step.id]: doneState }));
-          persistStepUpdateToRun(
-            step.id,
-            {
-              status: "executed",
-              amountUsd: liveAmountUsd,
-              response: curState.response,
-              txSignature: signature,
-              summaryVi,
-              summaryEn,
-            },
-            execMode
-          );
-          requestWalletRefresh();
-          toast.success(isVi ? summaryVi : summaryEn);
-          return;
-        }
-
-        if (pollRes.status === "failed" || pollRes.status === "expired") {
-          const failMsgVi =
-            pollRes.status === "expired"
-              ? `Blockhash giao dịch ${protoName} đã hết hạn — bạn có thể ký lại giao dịch.`
-              : pollRes.errText
-                ? `Giao dịch ${protoName} bị revert: ${pollRes.errText}`
-                : `Giao dịch ${protoName} thất bại.`;
-          const failMsgEn =
-            pollRes.status === "expired"
-              ? `${protoName} transaction blockhash expired — you may safely sign again.`
-              : pollRes.errText
-                ? `${protoName} transaction reverted: ${pollRes.errText}`
-                : `${protoName} transaction failed.`;
-          const failMsg = isVi ? failMsgVi : failMsgEn;
-          const errState: StepRunState = {
-            ...(stepStatesRef.current[step.id] ?? { status: "error" }),
-            status: "error",
-            checkingConfirm: false,
-            signError: failMsg,
-            executedSummaryVi: failMsgVi,
-            executedSummaryEn: failMsgEn,
-          };
-          stepStatesRef.current = {
-            ...stepStatesRef.current,
-            [step.id]: errState,
-          };
-          setStepStates((prev) => ({ ...prev, [step.id]: errState }));
-          persistStepUpdateToRun(
-            step.id,
-            {
-              status: "error",
-              amountUsd: liveAmountUsd,
-              response: curState.response,
-              txSignature: signature,
-              summaryVi: failMsgVi,
-              summaryEn: failMsgEn,
-            },
-            execMode
-          );
-          toast.error(failMsg);
-          return;
-        }
-
-        setStepStates((prev) => ({
-          ...prev,
-          [step.id]: {
-            ...(prev[step.id] ?? { status: "submitted" }),
-            status: "submitted",
-            checkingConfirm: false,
-          },
-        }));
-        toast.info(
-          t(
-            `TX ${signature.slice(0, 8)}…${signature.slice(-6)} vẫn đang chờ xác nhận`,
-            `TX ${signature.slice(0, 8)}…${signature.slice(-6)} is still pending confirmation`
-          )
-        );
-      } catch {
-        setStepStates((prev) => ({
-          ...prev,
-          [step.id]: {
-            ...(prev[step.id] ?? { status: "submitted" }),
-            checkingConfirm: false,
-          },
-        }));
-      }
-    },
-    [execMode, isVi, persistStepUpdateToRun, requestWalletRefresh, t]
   );
 
   // Wallet mutations are published only after a fresh simulation and a durable receipt.
@@ -3271,14 +1819,12 @@ export function ExecutionPipelineRunner({
         overrideTokenAmountUi?: number;
         overrideCollateralAmountUsd?: number;
         modeForRun?: StrategyRunMode;
-        forceOverrideDanger?: boolean;
         scaleFactor?: number;
         runIdOverride?: string;
         auditPassedInBatch?: boolean;
       }
     ): Promise<{
       ok: boolean;
-      submitted?: boolean;
       haltedDanger?: boolean;
       status: StepRunStatus;
       response?: ProtocolSimulateResponse;
@@ -3289,7 +1835,9 @@ export function ExecutionPipelineRunner({
         toast.warning(issue);
         return { ok: false, status: "blocked", error: issue };
       }
-      if (pipelineLocked || scenarios.has(step.id) || useWorkbenchStore.getState().tradingMode !== tradingMode) {
+      if (pipelineLocked || scenarios.has(step.id) || useWorkbenchStore.getState().tradingMode !== tradingMode ||
+          simulationControllersRef.current.size ||
+          simulateAllInFlightRef.current || (batchInFlightRef.current && !options?.runIdOverride)) {
         return { ok: false, status: "blocked", error: lockMessage };
       }
       const modeUsed = options?.modeForRun ?? execMode;
@@ -3306,38 +1854,19 @@ export function ExecutionPipelineRunner({
       const priorRun = activeRunRef.current;
       const runIdOverride = options?.runIdOverride ?? priorRun?.id ?? createStrategyRunId("wf");
       const generation = scopeGeneration.current;
-      if (isDemoMode && (pendingDemoStep.current || planChanged ||
+      if (pendingDemoStep.current || planChanged ||
           stepStatesRef.current[step.id]?.status === "executed" ||
-          priorRun?.steps.some(r => r.stepId === step.id && r.state === "executed"))) {
+          priorRun?.steps.some(r => r.stepId === step.id && r.state === "executed")) {
         return { ok: false, status: "blocked", error: t("Bước đã chạy hoặc kế hoạch đã đổi.", "Step already processed or plan changed.") };
       }
-      const amount = options?.overrideAmountUsd ?? live.amountUsd;
-      const rawTargetUsd = isDemoMode ? amount : Math.round(amount * 100) / 100;
-      const stepTokenQty = options?.overrideTokenAmountUi ??
-        (isDemoMode ? demoTokenQuantity(step, live, priorRun) : live.tokenAmountUi ?? step.tokenAmountUi);
+      const rawTargetUsd = options?.overrideAmountUsd ?? live.amountUsd;
+      const stepTokenQty = options?.overrideTokenAmountUi ?? demoTokenQuantity(step, live, priorRun);
       const hasTokenQty =
         typeof stepTokenQty === "number" &&
         Number.isFinite(stepTokenQty) &&
         stepTokenQty > 0;
 
-      // Prevent double-submitting a step whose TX is already broadcast & awaiting finality
-      if (stepStatesRef.current[step.id]?.status === "submitted") {
-        const pendingMsg = t(
-          "Giao dịch của bước này đã được gửi — hãy bấm Kiểm tra xác nhận trước khi ký lại.",
-          "This step already has a submitted transaction — check finality before signing again."
-        );
-        toast.warning(pendingMsg);
-        return {
-          ok: false,
-          submitted: true,
-          status: "submitted",
-          error: pendingMsg,
-        };
-      }
-
-      // STRICT DAG DEPENDENCY GATE (runtime guard matching UI disabled state — Demo & Real):
-      // Blocks executing any step whose upstream safety audit, dependsOnStepId, feedsLpStepId,
-      // Kamino borrow, or implicit asset-producer step is not yet "executed"!
+      // Match the disabled state at the point of execution, using the latest wallet.
       const currentIdx = resolvedSteps.findIndex((e) => e.step.id === step.id);
       if (currentIdx >= 0) {
         const depLockMsg = resolveStepDependencyLock(
@@ -3356,8 +1885,8 @@ export function ExecutionPipelineRunner({
       }
 
       const isAuditStep = step.protocol === "solana-audit" || step.actionKind === "audit";
-      if (isDemoMode && (!Number.isFinite(rawTargetUsd) || (!isAuditStep && rawTargetUsd < 1 &&
-          step.actionKind !== "kamino-repay" && (rawTargetUsd !== 0 || hasTokenQty)))) {
+      if (!Number.isFinite(rawTargetUsd) || (!isAuditStep && rawTargetUsd < 1 &&
+          step.actionKind !== "kamino-repay" && (rawTargetUsd !== 0 || hasTokenQty))) {
         const error = t("Mức mô phỏng tối thiểu là $1.", "Simulation requires at least $1.");
         setStepStates(prev => ({ ...prev, [step.id]: { status: "error", error } }));
         return { ok: false, status: "error", error };
@@ -3409,12 +1938,8 @@ export function ExecutionPipelineRunner({
               ? "Drift"
               : "Marginfi";
         const safeExtUrl = safeExternalHttpUrl(step.deepLinkUrl);
-        const msgVi = isDemoMode
-          ? `Bước thủ công ngoài app trên ${externalLabel} (mô phỏng hướng dẫn) — Mở trực tiếp trên ${externalLabel} để thực thi. DaNeon chỉ mô phỏng quy trình này.`
-          : `Mở trực tiếp trên ${externalLabel} để thực thi. DaNeon chỉ mô phỏng quy trình này.`;
-        const msgEn = isDemoMode
-          ? `External manual step on ${externalLabel} (advisory preview) — Open ${externalLabel} directly to execute. DaNeon only simulates this workflow.`
-          : `Open ${externalLabel} directly to execute. DaNeon only simulates this workflow.`;
+        const msgVi = `Bước thủ công ngoài app trên ${externalLabel} (mô phỏng hướng dẫn) — Mở trực tiếp trên ${externalLabel} để thực thi. DaNeon chỉ mô phỏng quy trình này.`;
+        const msgEn = `External manual step on ${externalLabel} (advisory preview) — Open ${externalLabel} directly to execute. DaNeon only simulates this workflow.`;
         const externalResp: ProtocolSimulateResponse = {
           ok: true,
           protocol: "reserve",
@@ -3497,11 +2022,7 @@ export function ExecutionPipelineRunner({
               }
             : {}),
         };
-        if (isDemoMode) {
-          toast.info(toastTitle, toastOpts);
-        } else {
-          toast.warning(toastTitle, toastOpts);
-        }
+        toast.info(toastTitle, toastOpts);
         return {
           ok: false,
           status: "warn",
@@ -3555,7 +2076,7 @@ export function ExecutionPipelineRunner({
 
       // Batch steps each capture the balance left by the preceding step.
       const walletAtStart = useWorkbenchStore.getState().paperWallet;
-      if (isDemoMode) pendingDemoStep.current = step.id;
+      pendingDemoStep.current = step.id;
       const sim = await simulateSingleStep(step, live, {
         overrideAmountUsd: effectiveUsd,
         overrideTokenAmountUi: hasTokenQty ? stepTokenQty : undefined,
@@ -3567,8 +2088,8 @@ export function ExecutionPipelineRunner({
 
       if (generation !== scopeGeneration.current) return { ok: false, status: "blocked" };
       const expired = currentPlanIssue();
-      if (expired || (isDemoMode && (!isCurrentDemoWallet(walletAtStart, useWorkbenchStore.getState()) ||
-          (priorRun && !useWorkbenchStore.getState().strategyRuns.some(r => r.id === priorRun.id && r.status !== "closed"))))) {
+      if (expired || !isCurrentDemoWallet(walletAtStart, useWorkbenchStore.getState()) ||
+          (priorRun && !useWorkbenchStore.getState().strategyRuns.some(r => r.id === priorRun.id && r.status !== "closed"))) {
         const msg = expired ?? t("Ví Demo đã thay đổi. Hãy kiểm tra lại bước này.", "Demo wallet changed. Review this step again.");
         const cancelled: StepRunState = { status: "blocked", executing: false, simulating: false, error: msg };
         stepStatesRef.current = { ...stepStatesRef.current, [step.id]: cancelled };
@@ -3632,8 +2153,7 @@ export function ExecutionPipelineRunner({
         if (
           simExt.ok !== true ||
           !hasRealTargetCpi ||
-          hasUnexcusedSimError ||
-          (!isDemoMode && signerBalanceLimited)
+          hasUnexcusedSimError
         ) {
           const cpiErr =
             simExt.error ||
@@ -3682,12 +2202,11 @@ export function ExecutionPipelineRunner({
           return { ok: false, status: "error", error };
         }
         const isDanger = sim.response.auditVerdict.level === "danger";
-        const bypass = Boolean(options?.forceOverrideDanger || allowDangerOverride);
-        if (isDanger && !bypass) {
+        if (isDanger && acknowledgedAuditId !== step.id) {
           const riskCount = Math.max(1, sim.response.auditVerdict?.failedCount ?? 1);
           const reason = t(
-            `Bước 1 phát hiện rủi ro nghiêm trọng (${riskCount} rủi ro) — quy trình đã tự dừng để bảo vệ vốn.`,
-            `Step 1 detected high risk (${riskCount} ${riskCount === 1 ? "risk" : "risks"}) — pipeline halted to protect funds.`
+            `Bước ${step.stepNumber} phát hiện rủi ro nghiêm trọng (${riskCount} rủi ro) — quy trình đã tự dừng để bảo vệ vốn.`,
+            `Step ${step.stepNumber} detected high risk (${riskCount} ${riskCount === 1 ? "risk" : "risks"}) — pipeline halted to protect funds.`
           );
           const blockedState: StepRunState = {
             ...(stepStatesRef.current[step.id] ?? { status: "blocked" }),
@@ -3703,7 +2222,7 @@ export function ExecutionPipelineRunner({
             ...prev,
             [step.id]: blockedState,
           }));
-          await persistStepUpdateToRun(
+          if (!await persistStepUpdateToRun(
             step.id,
             {
               status: "blocked",
@@ -3715,7 +2234,8 @@ export function ExecutionPipelineRunner({
             modeUsed,
             runScaleFactor,
             runIdOverride
-          );
+          )) return saveFailure();
+          setHalt({ reason, dangerStepId: step.id });
           return {
             ok: false,
             haltedDanger: true,
@@ -3768,261 +2288,48 @@ export function ExecutionPipelineRunner({
         return { ok: true, status: "executed", response: sim.response };
       }
 
-      if (isDemoMode) {
-        const result = settleDemoStep({
-          step, wallet: walletAtStart, sim: sim.response, amountUsd: effectiveUsd,
-          tokenQty: hasTokenQty ? stepTokenQty : undefined, runId: runIdOverride,
-          run: priorRun, timestamp: new Date().toISOString(),
-          spotPool: resolveSafePoolAddressForMint(step.outputMint, step.poolAddress) ?? "",
-        });
-        const summaryVi = result.ok ? describeDemoReceipt(result.receipt, true) : result.vi;
-        const summaryEn = result.ok ? describeDemoReceipt(result.receipt, false) : result.en;
-        const persisted = result.ok && await persistStepUpdateToRun(
-          step.id, { status: "executed", amountUsd: result.bookedUsd, response: sim.response,
-            settlement: result, summaryVi, summaryEn },
-          modeUsed, runScaleFactor, runIdOverride
-        );
-        if (generation !== scopeGeneration.current) return { ok: false, status: "blocked" };
-        if (!result.ok || !persisted) {
-          const error = result.ok
-            ? currentPlanIssue() ?? t("Chưa lưu được biên nhận. Số dư chưa đổi. Kiểm tra bộ nhớ hoặc tải lại nếu đang mở nhiều tab.",
-                "Receipt not saved. Balance unchanged. Check storage or reload if another tab is open.")
-            : t(result.vi, result.en);
-          const failed: StepRunState = { status: "error", response: sim.response, error };
-          stepStatesRef.current = { ...stepStatesRef.current, [step.id]: failed };
-          setStepStates(prev => ({ ...prev, [step.id]: failed }));
-          return { ok: false, status: "error", response: sim.response, error };
-        }
-        const booked: StepRunState = {
-          status: "executed", response: sim.response, demoReceipt: result.receipt,
-          executedAmountUsd: result.bookedUsd, executedSummaryVi: summaryVi, executedSummaryEn: summaryEn,
-        };
-        stepStatesRef.current = { ...stepStatesRef.current, [step.id]: booked };
-        setStepStates(prev => ({ ...prev, [step.id]: booked }));
-        return { ok: true, status: "executed", response: sim.response };
+      const result = settleDemoStep({
+        step, wallet: walletAtStart, sim: sim.response, amountUsd: effectiveUsd,
+        tokenQty: hasTokenQty ? stepTokenQty : undefined, runId: runIdOverride,
+        run: priorRun, timestamp: new Date().toISOString(),
+        spotPool: resolveSafePoolAddressForMint(step.outputMint, step.poolAddress) ?? "",
+      });
+      const summaryVi = result.ok ? describeDemoReceipt(result.receipt, true) : result.vi;
+      const summaryEn = result.ok ? describeDemoReceipt(result.receipt, false) : result.en;
+      const persisted = result.ok && await persistStepUpdateToRun(
+        step.id, { status: "executed", amountUsd: result.bookedUsd, response: sim.response,
+          settlement: result, summaryVi, summaryEn },
+        modeUsed, runScaleFactor, runIdOverride
+      );
+      if (generation !== scopeGeneration.current) return { ok: false, status: "blocked" };
+      if (!result.ok || !persisted) {
+        const error = result.ok
+          ? currentPlanIssue() ?? t("Chưa lưu được biên nhận. Số dư chưa đổi. Kiểm tra bộ nhớ hoặc tải lại nếu đang mở nhiều tab.",
+              "Receipt not saved. Balance unchanged. Check storage or reload if another tab is open.")
+          : t(result.vi, result.en);
+        const failed: StepRunState = { status: "error", response: sim.response, error };
+        stepStatesRef.current = { ...stepStatesRef.current, [step.id]: failed };
+        setStepStates(prev => ({ ...prev, [step.id]: failed }));
+        return { ok: false, status: "error", response: sim.response, error };
       }
-
-      if (step.protocol === "jupiter") {
-        // Real wallet mode -> sign actual Mainnet Jupiter transaction + poll /api/solana-confirm
-        if (canSignSwap) {
-          const signed = await signMainnetSwapStep(
-            step,
-            effectiveUsd,
-            hasTokenQty ? stepTokenQty : undefined
-          );
-          const nextStepStatus: StepRunStatus = signed.ok
-            ? "executed"
-            : signed.submitted
-              ? "submitted"
-              : "error";
-          const signedNextState: StepRunState = {
-            ...(stepStatesRef.current[step.id] ?? { status: nextStepStatus }),
-            status: nextStepStatus,
-            executing: false,
-            simulating: false,
-            signing: false,
-            txSignature: signed.txSignature ?? signed.signature,
-            lastValidBlockHeight: signed.lastValidBlockHeight ?? null,
-            response: sim.response,
-            ...(signed.ok
-              ? {
-                  executedAmountUsd: effectiveUsd,
-                  executedSummaryVi: signed.summaryVi,
-                  executedSummaryEn: signed.summaryEn,
-                  error: undefined,
-                  signError: undefined,
-                }
-              : signed.submitted
-                ? {
-                    executedSummaryVi: signed.summaryVi,
-                    executedSummaryEn: signed.summaryEn,
-                    error: undefined,
-                    signError: undefined,
-                  }
-                : { signError: signed.error }),
-          };
-          stepStatesRef.current = {
-            ...stepStatesRef.current,
-            [step.id]: signedNextState,
-          };
-          setStepStates((prev) => ({
-            ...prev,
-            [step.id]: signedNextState,
-          }));
-          persistStepUpdateToRun(
-            step.id,
-            {
-              status: nextStepStatus,
-              amountUsd: effectiveUsd,
-              response: sim.response,
-              txSignature: signed.txSignature ?? signed.signature,
-              summaryVi: signed.summaryVi ?? signed.error,
-              summaryEn: signed.summaryEn ?? signed.error,
-            },
-            modeUsed,
-            runScaleFactor,
-            runIdOverride
-          );
-          if (signed.ok) {
-            return { ok: true, status: "executed", response: sim.response };
-          }
-          if (signed.submitted) {
-            return {
-              ok: false,
-              submitted: true,
-              status: "submitted",
-              response: sim.response,
-              error: signed.error,
-            };
-          }
-          return {
-            ok: false,
-            status: "error",
-            response: sim.response,
-            error: signed.error,
-          };
-        }
-
-        // Real mode but no wallet connected
-        const needWalletMsg = t(
-          "Hãy kết nối ví Phantom/Solflare để ký giao dịch, hoặc chuyển sang chế độ Demo để khớp thử.",
-          "Connect Phantom/Solflare to sign transactions, or switch to Demo mode for paper execution."
-        );
-        setStepStates((prev) => ({
-          ...prev,
-          [step.id]: {
-            ...(prev[step.id] ?? { status: "warn" }),
-            status: "warn",
-            executing: false,
-            error: needWalletMsg,
-          },
-        }));
-        return {
-          ok: false,
-          status: "warn",
-          response: sim.response,
-          error: needWalletMsg,
-        };
-      }
-
-      // Protocol C: Real-mode signing for Jito, Kamino, Orca, Raydium, Meteora (ZERO symbolic execution!)
-      if (!isDemoMode) {
-        if (!canSignSwap) {
-          const needWalletMsg = t(
-            "Hãy kết nối ví Phantom/Solflare/Backpack để ký giao dịch thật, hoặc chuyển sang chế độ Demo.",
-            "Connect Phantom/Solflare/Backpack to sign real transactions, or switch to Demo mode."
-          );
-          setStepStates((prev) => ({
-            ...prev,
-            [step.id]: {
-              ...(prev[step.id] ?? { status: "warn" }),
-              status: "warn",
-              executing: false,
-              error: needWalletMsg,
-            },
-          }));
-          return {
-            ok: false,
-            status: "warn",
-            response: sim.response,
-            error: needWalletMsg,
-          };
-        }
-
-        const signed = await signMainnetProtocolStep(step, live, {
-          overrideAmountUsd: effectiveUsd,
-          overrideTokenAmountUi: hasTokenQty ? stepTokenQty : undefined,
-          overrideCollateralAmountUsd: options?.overrideCollateralAmountUsd,
-        });
-        const nextStepStatus: StepRunStatus = signed.ok
-          ? "executed"
-          : signed.submitted
-            ? "submitted"
-            : "error";
-        const signedNextState: StepRunState = {
-          ...(stepStatesRef.current[step.id] ?? { status: nextStepStatus }),
-          status: nextStepStatus,
-          executing: false,
-          simulating: false,
-          signing: false,
-          txSignature: signed.txSignature ?? signed.signature,
-          lastValidBlockHeight: signed.lastValidBlockHeight ?? null,
-          response: sim.response,
-          ...(signed.ok
-            ? {
-                executedAmountUsd: effectiveUsd,
-                executedSummaryVi: signed.summaryVi,
-                executedSummaryEn: signed.summaryEn,
-                error: undefined,
-                signError: undefined,
-              }
-            : signed.submitted
-              ? {
-                  executedSummaryVi: signed.summaryVi,
-                  executedSummaryEn: signed.summaryEn,
-                  error: undefined,
-                  signError: undefined,
-                }
-              : { signError: signed.error }),
-        };
-        stepStatesRef.current = {
-          ...stepStatesRef.current,
-          [step.id]: signedNextState,
-        };
-        setStepStates((prev) => ({
-          ...prev,
-          [step.id]: signedNextState,
-        }));
-        persistStepUpdateToRun(
-          step.id,
-          {
-            status: nextStepStatus,
-            amountUsd: effectiveUsd,
-            response: sim.response,
-            txSignature: signed.txSignature ?? signed.signature,
-            summaryVi: signed.summaryVi ?? signed.error,
-            summaryEn: signed.summaryEn ?? signed.error,
-          },
-          modeUsed,
-          runScaleFactor,
-          runIdOverride
-        );
-        if (signed.ok) {
-          return { ok: true, status: "executed", response: sim.response };
-        }
-        if (signed.submitted) {
-          return {
-            ok: false,
-            submitted: true,
-            status: "submitted",
-            response: sim.response,
-            error: signed.error,
-          };
-        }
-        return {
-          ok: false,
-          status: "error",
-          response: sim.response,
-          error: signed.error,
-        };
-      }
-
-      return { ok: false, status: "blocked", error: lockMessage };
+      const booked: StepRunState = {
+        status: "executed", response: sim.response, demoReceipt: result.receipt,
+        executedAmountUsd: result.bookedUsd, executedSummaryVi: summaryVi, executedSummaryEn: summaryEn,
+      };
+      stepStatesRef.current = { ...stepStatesRef.current, [step.id]: booked };
+      setStepStates(prev => ({ ...prev, [step.id]: booked }));
+      return { ok: true, status: "executed", response: sim.response };
     },
     [
       lockMessage, pipelineLocked, scenarios, tradingMode, currentPlanIssue,
-      allowDangerOverride,
-      canSignSwap,
+      acknowledgedAuditId,
       planChanged,
       execMode,
-      isDemoMode,
       isVi,
       persistStepUpdateToRun,
       resolvedSteps,
       resolveSafePoolAddressForMint,
       resolveStepDependencyLock,
-      signMainnetProtocolStep,
-      signMainnetSwapStep,
       simulateSingleStep,
       t,
       walletAddress,
@@ -4053,9 +2360,7 @@ export function ExecutionPipelineRunner({
         status: "executed",
         executing: false,
         simulating: false,
-        signing: false,
         error: undefined,
-        signError: undefined,
         executedAmountUsd: effectiveUsd,
         executedSummaryVi: doneVi,
         executedSummaryEn: doneEn,
@@ -4091,10 +2396,13 @@ export function ExecutionPipelineRunner({
   );
 
   const handleSimulateAll = useCallback(async () => {
-    if (runAllBusy || planChanged || resolvedSteps.length === 0) return;
+    if (simulateAllInFlightRef.current || batchInFlightRef.current || pendingDemoStep.current ||
+        simulationControllersRef.current.size || planChanged || resolvedSteps.length === 0 ||
+        useWorkbenchStore.getState().tradingMode !== tradingMode) return;
     const generation = scopeGeneration.current;
+    simulateAllInFlightRef.current = true;
     setRunAllBusy(true);
-    setBatchHaltedReason(null);
+    setHalt(null);
     let totalCu = 0;
     let latestSlot: number | null = null;
     let okCount = 0;
@@ -4166,10 +2474,12 @@ export function ExecutionPipelineRunner({
           isVi ? (live.titleVi ?? step.titleVi) : (live.titleEn ?? step.titleEn)
         ).trim();
         if (generation !== scopeGeneration.current) return;
-        if (isDemoMode && stepStatesRef.current[step.id]?.demoReceipt) continue;
+        if (!canDryRun(stepStatesRef.current[step.id])) continue;
         const result = await simulateSingleStep(step, live, {
           preserveExecutedStatus: true,
         });
+        if (generation !== scopeGeneration.current) return;
+        if (!canDryRun(stepStatesRef.current[step.id])) continue;
         if (result.status === "ok") {
           okCount += 1;
         } else if (result.status === "warn") {
@@ -4200,6 +2510,7 @@ export function ExecutionPipelineRunner({
         }
       }
 
+      if (okCount + warnCount + errCount === 0) return;
       const desc = buildSimulateAllToastDescription({
         totalSteps: okCount + warnCount + errCount,
         okCount,
@@ -4238,13 +2549,17 @@ export function ExecutionPipelineRunner({
         );
       }
     } finally {
-      setRunAllBusy(false);
+      if (generation === scopeGeneration.current) {
+        simulateAllInFlightRef.current = false;
+        setRunAllBusy(false);
+      }
     }
-  }, [isDemoMode, isVi, planChanged, runAllBusy, resolvedSteps, simulateSingleStep, t]);
+  }, [isVi, planChanged, resolvedSteps, simulateSingleStep, t, tradingMode]);
 
   const handleRunBatch = useCallback(
     async (options?: { scaleToAvailableDemo?: boolean }) => {
-      if (pipelineLocked || planChanged || pendingDemoStep.current || batchInFlightRef.current || runAllBusy || resolvedSteps.length === 0 ||
+      if (pipelineLocked || planChanged || pendingDemoStep.current || batchInFlightRef.current ||
+          simulateAllInFlightRef.current || simulationControllersRef.current.size || resolvedSteps.length === 0 ||
           useWorkbenchStore.getState().tradingMode !== tradingMode ||
           Object.values(stepStatesRef.current).some((s) => s.status === "submitted")) return;
 
@@ -4260,12 +2575,12 @@ export function ExecutionPipelineRunner({
       );
 
       // HARD-BLOCK batch execution in Demo mode whenever wallet lacks funding (zero phantom strategies!)
-      if (isDemoMode && !options?.scaleToAvailableDemo && freshFundingCheck.hasShortfall) {
+      if (!options?.scaleToAvailableDemo && freshFundingCheck.hasShortfall) {
         const blockMsg = t(
           `Ví Demo thiếu $${formatExactUsdc(freshFundingCheck.shortfallUsd)} để chạy trọn quy trình — hãy bấm "Nạp lên" hoặc "Chạy theo khả dụng".`,
           `Demo wallet is short $${formatExactUsdc(freshFundingCheck.shortfallUsd)} for this batch — click Top up or Run with available.`
         );
-        setBatchHaltedReason(blockMsg);
+        setHalt({ reason: blockMsg });
         toast.warning(
           t("Không đủ số dư Ví Demo", "Insufficient Demo Balance"),
           { description: blockMsg }
@@ -4275,7 +2590,7 @@ export function ExecutionPipelineRunner({
 
       let scaleFactor = 1;
       if (
-        isDemoMode && !pinnedPlan &&
+        !pinnedPlan &&
         options?.scaleToAvailableDemo &&
         freshFundingCheck.totalRequiredUsd > 0
       ) {
@@ -4290,10 +2605,6 @@ export function ExecutionPipelineRunner({
         }
         scaleFactor = Math.min(1, avail / denom);
       }
-
-      setRunAllBusy(true);
-      setBatchHaltedReason(null);
-      batchInFlightRef.current = true;
 
       // A retry is the same run. Reset is the only explicit way to start over.
       const batchRunId = activeRunRef.current?.id ?? createStrategyRunId("wf");
@@ -4334,10 +2645,13 @@ export function ExecutionPipelineRunner({
         }
       }
 
+      batchInFlightRef.current = true;
+      setRunAllBusy(true);
+      setHalt(null);
       try {
         for (const { step, live } of orderedBatchSteps) {
           if (generation !== scopeGeneration.current) return;
-          if (isDemoMode && activeRunRef.current?.steps.some(s => s.stepId === step.id && s.state === "executed")) {
+          if (activeRunRef.current?.steps.some(s => s.stepId === step.id && s.state === "executed")) {
             if (step.protocol === "solana-audit") auditPassedInBatch = true;
             executedCount += 1;
             continue;
@@ -4369,26 +2683,13 @@ export function ExecutionPipelineRunner({
                 `Quy trình dừng tại Bước ${step.stepNumber}.`,
                 `Pipeline stopped at Step ${step.stepNumber}.`
               );
-            setBatchHaltedReason(haltMsg);
             if (res.haltedDanger) {
               toast.error(
-                t("Tự dừng an toàn tại Bước 1", "Safety Gate Halted Pipeline"),
+                t(`Tự dừng an toàn tại Bước ${step.stepNumber}`, "Safety Gate Halted Pipeline"),
                 { description: haltMsg }
               );
-            } else if (res.submitted) {
-              toast.warning(
-                t(
-                  `Tạm dừng tại Bước ${step.stepNumber}/${resolvedSteps.length} · Chờ xác nhận`,
-                  `Halted at Step ${step.stepNumber}/${resolvedSteps.length} · Awaiting Finality`
-                ),
-                {
-                  description: t(
-                    "Không tự chạy bước tiếp theo khi giao dịch trước chưa được xác nhận.",
-                    "Next step paused until the broadcast transaction reaches confirmed/finalized status."
-                  ),
-                }
-              );
             } else {
+              setHalt({ reason: haltMsg });
               toast.warning(
                 t(
                   `Dừng tại Bước ${step.stepNumber}/${resolvedSteps.length}`,
@@ -4409,30 +2710,22 @@ export function ExecutionPipelineRunner({
         const cuText =
           totalCu > 0 ? `${totalCu.toLocaleString("en-US")} CU · ` : "";
         toast.success(
-          isDemoMode
-            ? t(
-                `Hoàn tất trọn quy trình ${executedCount}/${resolvedSteps.length} bước`,
-                `Completed all ${executedCount}/${resolvedSteps.length} steps`
-              )
-            : t(
-                `Đã xử lý ${executedCount}/${resolvedSteps.length} bước`,
-                `Processed ${executedCount}/${resolvedSteps.length} steps`
-              ),
+          t(
+            `Hoàn tất trọn quy trình ${executedCount}/${resolvedSteps.length} bước`,
+            `Completed all ${executedCount}/${resolvedSteps.length} steps`
+          ),
           {
-            description: isDemoMode
-              ? t(
-                  `${cuText}Trình theo dõi chiến lược trong Danh mục đã cập nhật`,
-                  `${cuText}Portfolio strategy tracker updated`
-                )
-              : t(
-                  `${cuText}Kiểm tra liên kết giao thức để hoàn tất các bước ngoài ví`,
-                  `${cuText}Review protocol links to finalize external protocol legs`
-                ),
+            description: t(
+              `${cuText}Trình theo dõi chiến lược trong Danh mục đã cập nhật`,
+              `${cuText}Portfolio strategy tracker updated`
+            ),
           }
         );
       } finally {
-        batchInFlightRef.current = false;
-        setRunAllBusy(false);
+        if (generation === scopeGeneration.current) {
+          batchInFlightRef.current = false;
+          setRunAllBusy(false);
+        }
       }
     },
     [
@@ -4440,16 +2733,23 @@ export function ExecutionPipelineRunner({
       executeSingleStep,
       tradingMode, pipelineLocked,
       flowGraph.executionOrder,
-      isDemoMode,
       resolvedPool.priceUsd,
       resolvedSteps,
-      runAllBusy,
       t,
     ]
   );
 
   const handleResetProgress = useCallback(async () => {
-    if (hasPending || pendingDemoStep.current || runAllBusy || batchInFlightRef.current) return;
+    if (pendingDemoStep.current || simulateAllInFlightRef.current || batchInFlightRef.current ||
+        simulationControllersRef.current.size) return;
+    if (pipelineLocked) {
+      // Reset only the local dry run. The legacy wallet history stays read-only.
+      const restored = buildHydratedStepStatesFromRun(activeRunRef.current, config.steps);
+      stepStatesRef.current = restored;
+      setStepStates(restored);
+      return;
+    }
+    if (hasPending) return;
     const idsToRemove = new Set<string>();
     if (activeRunId) idsToRemove.add(activeRunId);
     if (activeRunRef.current?.id) idsToRemove.add(activeRunRef.current.id);
@@ -4458,8 +2758,8 @@ export function ExecutionPipelineRunner({
       const currentRuns = useWorkbenchStore.getState().strategyRuns;
       for (const r of currentRuns) {
         if (
-          r.sourceGenUiNodeId === config.sourceGenUiNodeId && r.tradingMode === tradingMode &&
-          (tradingMode === "demo" || (!!runWallet && r.walletAddress === runWallet)) &&
+          r.sourceGenUiNodeId === config.sourceGenUiNodeId && r.tradingMode === "demo" &&
+          r.baseMint === config.baseMint && (!r.poolAddress || !config.poolAddress || r.poolAddress === config.poolAddress) &&
           (!cleanSpecId || r.specId === cleanSpecId) &&
           r.status !== "closed"
         ) {
@@ -4469,20 +2769,21 @@ export function ExecutionPipelineRunner({
     }
     if (idsToRemove.size) {
       const generation = scopeGeneration.current;
-      if (!await removeStrategyRuns([...idsToRemove])) {
+      const removed = await removeStrategyRuns([...idsToRemove]);
+      if (generation !== scopeGeneration.current) return;
+      if (!removed) {
         toast.error(t("Chưa đặt lại tiến độ. Hãy tải lại danh sách chiến lược.", "Progress was not reset. Reload the strategy list."));
         return;
       }
-      if (generation !== scopeGeneration.current) return;
     }
 
     stepStatesRef.current = {};
     setStepStates({});
-    setBatchHaltedReason(null);
-    setAllowDangerOverride(false);
+    setHalt(null);
+    setAcknowledgedAuditId(null);
     activeRunRef.current = null;
     setActiveRunId(null);
-  }, [activeRunId, config.sourceGenUiNodeId, config.specId, removeStrategyRuns, runWallet, tradingMode, hasPending, runAllBusy, t]);
+  }, [activeRunId, config, removeStrategyRuns, pipelineLocked, hasPending, t]);
 
   const firstNonExecutedIdx = useMemo(
     () =>
@@ -4582,40 +2883,42 @@ export function ExecutionPipelineRunner({
       <div className="shrink-0 border-b border-border bg-surface-2/65">
         <div className="flex min-h-[40px] flex-wrap items-center justify-between gap-2 px-3.5 py-1.5">
           <div className="flex flex-wrap items-center gap-2">
-            <div
-              role="group"
-              aria-label={t("Chọn cách chạy quy trình", "Execution mode")}
-              className="inline-flex h-7 items-center rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5 text-[11px] font-medium"
-            >
-              <button
-                type="button"
-                data-testid="exec-mode-step"
-                aria-pressed={execMode === "step-by-step"}
-                onClick={() => setExecMode("step-by-step")}
-                className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] border px-2.5 transition-colors ${
-                  execMode === "step-by-step"
-                    ? "border-zinc-500/70 bg-surface-3 font-semibold text-zinc-50"
-                    : "border-transparent text-zinc-400 hover:text-zinc-100"
-                }`}
+            {!pipelineLocked && (
+              <div
+                role="group"
+                aria-label={t("Chọn cách chạy quy trình", "Execution mode")}
+                className="inline-flex h-7 items-center rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5 text-[11px] font-medium"
               >
-                <ListChecks className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t("Từng bước", "Step-by-Step")}</span>
-              </button>
-              <button
-                type="button"
-                data-testid="exec-mode-batch"
-                aria-pressed={execMode === "batch"}
-                onClick={() => setExecMode("batch")}
-                className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] border px-2.5 transition-colors ${
-                  execMode === "batch"
-                    ? "border-zinc-500/70 bg-surface-3 font-semibold text-zinc-50"
-                    : "border-transparent text-zinc-400 hover:text-zinc-100"
-                }`}
-              >
-                <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t("Chạy 1 lần", "1-Click Batch")}</span>
-              </button>
-            </div>
+                <button
+                  type="button"
+                  data-testid="exec-mode-step"
+                  aria-pressed={execMode === "step-by-step"}
+                  onClick={() => setExecMode("step-by-step")}
+                  className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] border px-2.5 transition-colors ${
+                    execMode === "step-by-step"
+                      ? "border-zinc-500/70 bg-surface-3 font-semibold text-zinc-50"
+                      : "border-transparent text-zinc-400 hover:text-zinc-100"
+                  }`}
+                >
+                  <ListChecks className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("Từng bước", "Step-by-Step")}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="exec-mode-batch"
+                  aria-pressed={execMode === "batch"}
+                  onClick={() => setExecMode("batch")}
+                  className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] border px-2.5 transition-colors ${
+                    execMode === "batch"
+                      ? "border-zinc-500/70 bg-surface-3 font-semibold text-zinc-50"
+                      : "border-transparent text-zinc-400 hover:text-zinc-100"
+                  }`}
+                >
+                  <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("Chạy 1 lần", "1-Click Batch")}</span>
+                </button>
+              </div>
+            )}
 
             <span
               data-testid="exec-progress-count"
@@ -4662,7 +2965,8 @@ export function ExecutionPipelineRunner({
             <button
               type="button"
               data-testid="exec-simulate-all-btn"
-              disabled={planChanged || runAllBusy || resolvedSteps.length === 0 || (isDemoMode && allStepsExecuted)}
+              disabled={planChanged || runAllBusy || hasStepInFlight || (isDemoMode && allStepsExecuted) ||
+                !resolvedSteps.some(({ step }) => canDryRun(stepStates[step.id]))}
               onClick={() => void handleSimulateAll()}
               className="nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-zinc-600 hover:text-zinc-50 disabled:cursor-not-allowed disabled:opacity-45"
             >
@@ -4679,7 +2983,7 @@ export function ExecutionPipelineRunner({
                 type="button"
                 data-testid="exec-run-batch-btn"
                 disabled={
-                  pipelineLocked || planChanged || hasPending || runAllBusy ||
+                  pipelineLocked || planChanged || hasPending || runAllBusy || hasStepInFlight ||
                   resolvedSteps.length === 0 ||
                   allStepsExecuted ||
                   hasDemoShortfall
@@ -4735,6 +3039,7 @@ export function ExecutionPipelineRunner({
                 type="button"
                 onClick={handleResetProgress}
                 data-testid="exec-reset-progress-btn"
+                disabled={hasStepInFlight || runAllBusy}
                 title={t("Đặt lại tiến độ. Số dư và tài sản đã ghi sổ được giữ nguyên.", "Reset progress. Booked wallet balances and positions are kept.")}
                 className="nodrag nopan inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-0 text-zinc-400 transition-colors hover:border-border-focus hover:text-zinc-100"
               >
@@ -4902,7 +3207,7 @@ export function ExecutionPipelineRunner({
       )}
 
       {/* Safety Gate Halted Banner */}
-      {batchHaltedReason && (
+      {halt && (
         <div
           role="alert"
           data-testid="exec-safety-halt-banner"
@@ -4910,14 +3215,16 @@ export function ExecutionPipelineRunner({
         >
           <div className="flex min-w-0 items-center gap-2">
             <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-down" aria-hidden="true" />
-            <span>{batchHaltedReason}</span>
+            <span>{halt.reason}</span>
           </div>
-          {Object.values(stepStates).some((s) => s.status === "blocked") && (
+          {isDemoMode && !planChanged && halt.dangerStepId &&
+            stepStates[halt.dangerStepId]?.status === "blocked" &&
+            stepStates[halt.dangerStepId]?.response?.auditVerdict?.level === "danger" && (
             <button
               type="button"
               onClick={() => {
-                setAllowDangerOverride(true);
-                setBatchHaltedReason(null);
+                setAcknowledgedAuditId(halt.dangerStepId ?? null);
+                setHalt(null);
               }}
               className="nodrag nopan shrink-0 rounded-[var(--radius-control)] border border-down/40 bg-surface-0 px-2 py-0.5 text-[10.5px] font-medium text-red-200 hover:bg-down/15"
             >
@@ -4967,7 +3274,7 @@ export function ExecutionPipelineRunner({
           className="shrink-0 border-b border-border/80 bg-surface-0 px-3.5 pt-2.5 pb-2"
         >
           <StrategyFlowGraph
-            graph={flowGraph}
+            graph={displayGraph}
             stepStatusById={graphStepStatusById}
             hoveredStepId={hoveredStepId}
             focusedStepId={focusedStepId}
@@ -4989,20 +3296,17 @@ export function ExecutionPipelineRunner({
       >
         <ol role="list" data-testid="exec-flowchart-list" className="m-0 list-none p-0">
         {resolvedSteps.map(({ step, live }, stepIdx) => {
-          const displayNum = stepIdx + 1;
+          const displayNum = step.stepNumber;
           const isLastStep = stepIdx === resolvedSteps.length - 1;
           const isActiveNext = stepIdx === firstNonExecutedIdx;
           const state = stepStates[step.id] ?? { status: "idle" as StepRunStatus };
           const res = state.response;
           const isRunning =
             state.status === "running" ||
-            Boolean(state.executing || state.signing || state.simulating);
-          const isAuditStep =
-            step.protocol === "solana-audit" || step.actionKind === "audit";
-          const isExternalManualStep = isExternalManualExecutionStep(step);
-          const isReserveStep =
-            !isExternalManualStep &&
-            (step.protocol === "reserve" || step.actionKind === "hold");
+            Boolean(state.executing || state.simulating);
+          const {
+            isAuditStep, isExternalManualStep, isReserveStep, stepLockReason, canPreview, tokenQty, preview,
+          } = stepPreviews[stepIdx];
           const externalProtocolBadge = isExternalManualStep
             ? step.deepLinkLabel && step.deepLinkLabel !== "USDC"
               ? step.deepLinkLabel
@@ -5191,30 +3495,6 @@ export function ExecutionPipelineRunner({
                         : t("✗ Bị chặn an toàn", "✗ Safety Blocked")
                       : t("✗ Lỗi mô phỏng", "✗ Error");
 
-          const isExternalRealStep = false;
-          const isNativeRealSwapStep =
-            !isDemoMode &&
-            (step.protocol === "jupiter" ||
-              step.protocol === "jito" ||
-              step.protocol === "kamino" ||
-              step.protocol === "orca" ||
-              step.protocol === "raydium" ||
-              step.protocol === "meteora");
-
-          const stepLockReason = pipelineLocked ? lockMessage : planChanged
-            ? t("Kế hoạch đã đổi. Hãy đặt lại tiến độ.", "Plan changed. Reset progress.")
-            : resolveStepDependencyLock(stepIdx, stepStates);
-          const canPreview = isDemoMode && !isAuditStep && !isReserveStep &&
-            !isExternalManualStep && state.status !== "executed" && !stepLockReason;
-          const tokenQty = demoTokenQuantity(step, live, activeRun);
-          const preview = canPreview && res?.ok && res.simulationMode === "public-dry-run"
-            ? settleDemoStep({
-                step, wallet: paperWallet, sim: res, amountUsd: live.amountUsd,
-                tokenQty: tokenQty && tokenQty > 0 ? tokenQty : undefined,
-                runId: activeRun?.id ?? "preview", run: activeRun, timestamp: paperWallet.createdAt,
-                spotPool: resolveSafePoolAddressForMint(step.outputMint, step.poolAddress) ?? "",
-              })
-            : null;
           const receipt = planChanged ? undefined : state.demoReceipt ?? (preview?.ok ? preview.receipt : undefined);
           const stepShortfallReason = ((): string | null => {
             if (!canPreview || preview?.ok || isLpWithdrawStep) return null;
@@ -5257,25 +3537,10 @@ export function ExecutionPipelineRunner({
                 : t(`Giữ $${amtRoundedStr}`, `Hold $${amtRoundedStr}`);
             }
             if (state.status === "executed") {
-              if (isNativeRealSwapStep) {
-                return t("Ký lại trên ví", "Sign Again");
-              }
-              if (isExternalRealStep) {
-                return t("Xác minh lại", "Re-verify");
-              }
               return t("Đã chạy", "Done");
             }
             if (isAuditStep) {
               return t("Kiểm tra", "Verify");
-            }
-            if (isNativeRealSwapStep) {
-              return canSignSwap
-                ? t("Ký trực tiếp trên ví", "Sign on Wallet")
-                : t("Kết nối ví", "Connect Wallet");
-            }
-            if (isExternalRealStep) {
-              const shortLabel = PROTOCOL_SHORT_BADGE_LABELS[step.protocol];
-              return t(`Xác minh & Mở ${shortLabel}`, `Verify & Open ${shortLabel}`);
             }
             if (step.protocol === "jito") {
               if (isUnstakeStep) {
@@ -5380,7 +3645,7 @@ export function ExecutionPipelineRunner({
             (prevStepStatus === "running" ||
               Boolean(
                 stepStates[resolvedSteps[stepIdx - 1].step.id]?.executing ||
-                  stepStates[resolvedSteps[stepIdx - 1].step.id]?.signing
+                  stepStates[resolvedSteps[stepIdx - 1].step.id]?.simulating
               ));
           const prevConnectorClass = isParallelPrevEdge
             ? "border-l border-dashed border-zinc-800 bg-transparent"
@@ -5481,18 +3746,9 @@ export function ExecutionPipelineRunner({
           );
           const safeSolscanUrl = safeExternalHttpUrl(res?.solscanUrl);
           const showExternalLink =
-            (isExternalRealStep &&
-              Boolean(safeStepDeepLinkUrl) &&
-              state.status === "executed" &&
-              !state.signError &&
-              !state.error) ||
-            (isExternalManualStep &&
-              Boolean(safeStepDeepLinkUrl) &&
-              (state.status !== "idle" || Boolean(effectiveWarning)));
-          const hasBannerAlertOrError = Boolean(
-            state.signError || state.error || effectiveWarning
-          );
-          // Delete redundant inner green banner when executed cleanly with no errors/txSignature/external-link!
+            isExternalManualStep && Boolean(safeStepDeepLinkUrl) &&
+            (state.status !== "idle" || Boolean(effectiveWarning));
+          const hasBannerAlertOrError = Boolean(state.error || effectiveWarning);
           const showExecutionBanner = Boolean(
             hasBannerAlertOrError ||
               state.txSignature ||
@@ -5718,8 +3974,8 @@ export function ExecutionPipelineRunner({
                         title={
                           isSubmittedPending
                             ? t(
-                                "Giao dịch đã được gửi — bấm Kiểm tra xác nhận hoặc xem Solscan trước khi ký lại",
-                                "TX already broadcast — click Check finality or verify on Solscan before signing again"
+                                "Giao dịch đã được gửi. Xem trạng thái trên Solscan.",
+                                "Transaction submitted. Check its status on Solscan."
                               )
                             : stepLockReason ??
                               (stepShortfallReason
@@ -5730,14 +3986,6 @@ export function ExecutionPipelineRunner({
                                 : undefined)
                         }
                         onClick={() => {
-                          if (
-                            isNativeRealSwapStep &&
-                            !canSignSwap &&
-                            onOpenWalletConnect
-                          ) {
-                            onOpenWalletConnect();
-                            return;
-                          }
                           void executeSingleStep(step, live, {
                             modeForRun: execMode,
                           });
@@ -5761,11 +4009,7 @@ export function ExecutionPipelineRunner({
                           </>
                         ) : (
                           <>
-                            {isNativeRealSwapStep ? (
-                              <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
-                            ) : isExternalRealStep ? (
-                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                            ) : state.status === "executed" ? (
+                            {state.status === "executed" ? (
                               <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                             ) : (
                               <Play className="h-3 w-3 fill-current" aria-hidden="true" />
@@ -5816,7 +4060,7 @@ export function ExecutionPipelineRunner({
                                 type="button"
                                 role="menuitem"
                                 data-testid={`exec-sim-step-${displayNum}`}
-                                disabled={planChanged || Boolean(state.demoReceipt) || isRunning || runAllBusy}
+                                disabled={planChanged || !canDryRun(state) || isRunning || runAllBusy}
                                 onClick={() => {
                                   setOpenMenuStepId(null);
                                   void simulateSingleStep(step, live, {
@@ -6295,7 +4539,7 @@ export function ExecutionPipelineRunner({
                     <div
                       role={hasBannerAlertOrError ? "alert" : "status"}
                       className={`mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border px-2.5 py-1 text-[11px] ${
-                        state.signError || state.status === "blocked"
+                        state.status === "blocked"
                           ? "border-down/30 bg-down/10 text-red-200"
                           : isSubmittedPending || state.error || effectiveWarning
                             ? "border-amber-400/30 bg-amber-400/10 text-amber-200"
@@ -6303,39 +4547,14 @@ export function ExecutionPipelineRunner({
                       }`}
                     >
                       <span className="min-w-0 flex-1">
-                        {state.signError ??
-                          state.error ??
+                        {state.error ??
                           effectiveWarning ??
                           (isVi ? state.executedSummaryVi : state.executedSummaryEn)}
                       </span>
                       <div className="flex shrink-0 items-center gap-2">
-                        {isSubmittedPending && state.txSignature && (
-                          <button
-                            type="button"
-                            data-testid={`exec-recheck-confirm-${displayNum}`}
-                            disabled={Boolean(state.checkingConfirm)}
-                            onClick={() =>
-                              void recheckSubmittedStepConfirmation(
-                                step,
-                                live.amountUsd
-                              )
-                            }
-                            className="nodrag nopan inline-flex h-5 cursor-pointer items-center gap-1 rounded-[3px] border border-amber-400/40 bg-amber-500/15 px-1.5 font-sans text-[10.5px] font-medium text-amber-100 transition-colors hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            <RefreshCw
-                              className={`h-2.5 w-2.5 ${state.checkingConfirm ? "animate-spin" : ""}`}
-                              aria-hidden="true"
-                            />
-                            <span>
-                              {state.checkingConfirm
-                                ? t("Đang kiểm tra...", "Checking...")
-                                : t("Kiểm tra xác nhận", "Check finality")}
-                            </span>
-                          </button>
-                        )}
                         {state.txSignature && (
                           <a
-                            href={`https://solscan.io/tx/${state.txSignature}`}
+                            href={`https://solscan.io/tx/${encodeURIComponent(state.txSignature)}`}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"

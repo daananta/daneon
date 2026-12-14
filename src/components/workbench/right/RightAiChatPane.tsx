@@ -18,6 +18,7 @@ import {
   MessageSquare,
   Plus,
   RotateCcw,
+  Square,
 } from "lucide-react";
 import { PoolDiscovery } from "./PoolDiscovery";
 import { toast } from "sonner";
@@ -396,7 +397,6 @@ export function RightAiChatPane({
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Latest-prop refs so submitPrompt stays referentially stable
-  const graphRef = useRef(graph);
   const activePoolRef = useRef(activePoolAddress);
   const walletAddressRef = useRef(walletAddress);
   const localeRef = useRef(locale);
@@ -411,7 +411,6 @@ export function RightAiChatPane({
   }, [locale]);
 
   useEffect(() => {
-    graphRef.current = graph;
     activePoolRef.current = activePoolAddress;
     walletAddressRef.current = walletAddress;
     localeRef.current = locale;
@@ -650,7 +649,8 @@ export function RightAiChatPane({
 
     // Zero-latency (<25ms) instant fast-path for explicit "/" slash commands & non-GenUI quick compare/whale prompts.
     // Never hijack Micro-App edit/evolution prompts or pinned surgical edits when an active genui-app node exists on the board.
-    const hasActiveGenUi = graphRef.current.nodes.some(
+    const storeSnap = useWorkbenchStore.getState();
+    const hasActiveGenUi = storeSnap.graph.nodes.some(
       (n) => n.kind === "genui-app"
     );
     const isGenUiEdit = hasActiveGenUi && isGenUiModificationPrompt(prompt);
@@ -729,7 +729,6 @@ export function RightAiChatPane({
     // on an active GenUI Micro-App (e.g. "thêm dòng sốc -55%", "add -35% shock row"),
     // returning exact computed values for the newly added shock row.
     if (!forceLlmRetry && hasActiveGenUi && pinnedTarget?.kind !== "execution-step") {
-      const storeSnap = useWorkbenchStore.getState();
       const targetNode = selectedSimulation(storeSnap.graph.nodes, pinnedTarget?.nodeId ?? storeSnap.selectedNodeId);
 
       if (targetNode?.genUiApp) {
@@ -783,8 +782,8 @@ export function RightAiChatPane({
               }
             );
             const nextGraph: WhiteboardGraphState = {
-              ...graphRef.current,
-              nodes: graphRef.current.nodes.map((n) =>
+              ...storeSnap.graph,
+              nodes: storeSnap.graph.nodes.map((n) =>
                 n.id === targetNode.id
                   ? { ...n, genUiApp: localPatched.nextSpec }
                   : n
@@ -865,7 +864,6 @@ export function RightAiChatPane({
     setTurns((prev) => [...prev.slice(-15), userTurn]);
 
     try {
-      const storeSnap = useWorkbenchStore.getState();
       const context = plannerContext(storeSnap.graph, pinnedTarget?.nodeId ?? storeSnap.selectedNodeId);
       const livePriceMap: Record<string, number> = {};
       for (const pos of Object.values(storeSnap.paperWallet.positions)) {
@@ -905,6 +903,7 @@ export function RightAiChatPane({
       });
 
       if (requestId !== requestIdRef.current || controller.signal.aborted) {
+        void res.body?.cancel().catch(() => {});
         return;
       }
 
@@ -993,27 +992,24 @@ export function RightAiChatPane({
           }
         };
 
-        while (true) {
-          const { value, done } = await reader.read();
-          if (requestId !== requestIdRef.current || controller.signal.aborted) {
-            try {
-              await reader.cancel();
-            } catch {
-              // Ignore reader cancellation errors
-            }
-            return;
+        // Also wake a pending read when the transport does not propagate abort.
+        const cancelReader = () => { void reader.cancel().catch(() => {}); };
+        controller.signal.addEventListener("abort", cancelReader, { once: true });
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (requestId !== requestIdRef.current || controller.signal.aborted) return;
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split("\n");
+            buffer = lines.pop() ?? "";
+            for (const line of lines) processLine(line);
           }
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() ?? "";
-          for (const line of lines) {
-            processLine(line);
-          }
-        }
-        buffer += decoder.decode();
-        if (buffer.trim()) {
-          processLine(buffer);
+          processLine(buffer + decoder.decode());
+        } finally {
+          controller.signal.removeEventListener("abort", cancelReader);
+          if (!controller.signal.aborted) cancelReader();
+          reader.releaseLock();
         }
       } else {
         finalPayload = (await res.json()) as Partial<WhiteboardPlanResponse>;
@@ -1089,7 +1085,7 @@ export function RightAiChatPane({
         finalPayload.action === "update_genui";
       if (isGenuineExistingSpecEdit) {
         const prevNodesById = new Map(
-          graphRef.current.nodes.map((n) => [n.id, n])
+          storeSnap.graph.nodes.map((n) => [n.id, n])
         );
         const addedIdSet = new Set(newlyAddedNodeIds);
         const existingGenUiCandidates = finalPayload.nextGraph.nodes.filter(
@@ -1926,14 +1922,15 @@ export function RightAiChatPane({
 
             <div className="flex shrink-0 items-center">
               <button
-                type="submit"
-                disabled={submitting || input.trim().length === 0}
-                title={t("Gửi (Enter)", "Send (Enter)")}
-                aria-label={t("Gửi", "Send")}
+                type={submitting ? "button" : "submit"}
+                onClick={submitting ? cancelActiveRequest : undefined}
+                disabled={!submitting && input.trim().length === 0}
+                title={submitting ? t("Dừng", "Stop") : t("Gửi (Enter)", "Send (Enter)")}
+                aria-label={submitting ? t("Dừng", "Stop") : t("Gửi", "Send")}
                 className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-btn-primary text-btn-primary-fg transition hover:bg-btn-primary-hover disabled:cursor-not-allowed disabled:bg-surface-3 disabled:text-zinc-500"
               >
                 {submitting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                 ) : (
                   <ArrowUp className="h-4 w-4" aria-hidden="true" />
                 )}

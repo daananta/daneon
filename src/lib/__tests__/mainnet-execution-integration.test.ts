@@ -11,7 +11,6 @@ import {
 } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, createCloseAccountInstruction } from "@solana/spl-token";
 import { decodeSwapTransaction, verifySwapTransaction } from "@/lib/verify-swap-transaction";
-import * as policy from "@/lib/execution-policy";
 import { POST as jupiterSwapPOST } from "@/app/api/jupiter-swap/route";
 import { POST as protocolTxPOST } from "@/app/api/protocol-tx/route";
 import { GET as solanaConfirmGET } from "@/app/api/solana-confirm/route";
@@ -494,8 +493,30 @@ describe("Phase 3 Integration: /api/protocol-tx & real CPI verification invarian
     }
   });
 
-  it("builds & returns a deserializable VersionedTransaction via POST /api/protocol-tx for Jupiter", async () => {
-    resetRateLimitStore();
+  it.each(["jupiter", "jito", "kamino", "orca", "raydium", "meteora"])(
+    "keeps POST /api/protocol-tx disabled for %s without contacting a builder or RPC",
+    async (protocol) => {
+      resetRateLimitStore();
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
+      try {
+        const res = await protocolTxPOST(new NextRequest("http://localhost/api/protocol-tx", {
+          method: "POST",
+          body: JSON.stringify({
+            protocol, userPublicKey: VALID_USER_PUBKEY, inputMint: USDC_MINT, outputMint: SOL_MINT,
+            amountRaw: "100000000", slippageBps: 50, dryRunMode: false, riskOverrideConfirmed: true,
+          }),
+        }));
+        expect(res.status).toBe(403);
+        expect(res.headers.get("cache-control")).toContain("no-store");
+        expect(await res.json()).toMatchObject({ ok: false, code: "SIMULATION_ONLY", transactions: [] });
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    }
+  );
+
+  it("still builds a deserializable Jupiter v0 dry run with target CPI evidence", async () => {
     const validTxB64 = makeValidEmptyV0TxBase64();
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
@@ -547,33 +568,21 @@ describe("Phase 3 Integration: /api/protocol-tx & real CPI verification invarian
       });
 
     try {
-      const req = new NextRequest("http://localhost:3000/api/protocol-tx", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          protocol: "jupiter",
-          actionKind: "swap",
-          userPublicKey: VALID_USER_PUBKEY,
-          inputMint: USDC_MINT,
-          outputMint: SOL_MINT,
-          outputSymbol: "SOL",
-          amountRaw: "100000000",
-          slippageBps: 50,
-        }),
-      });
-      const locked = await protocolTxPOST(req.clone() as NextRequest);
-      expect(locked.status).toBe(403);
-      expect((await locked.json()).code).toBe("SIMULATION_ONLY");
-      expect(fetchSpy).not.toHaveBeenCalled();
-      // Keep exercising the dormant builder/relay invariants behind the release gate.
-      const gate = vi.spyOn(policy, "canSignMainnet").mockReturnValueOnce(true);
-      const res = await protocolTxPOST(req).finally(() => gate.mockRestore());
-      const json = await res.json();
-      expect(res.status).toBe(200);
+      const json = await buildJupiterProtocolTx(ProtocolTxRequestSchema.parse({
+        protocol: "jupiter",
+        actionKind: "swap",
+        userPublicKey: VALID_USER_PUBKEY,
+        inputMint: USDC_MINT,
+        outputMint: SOL_MINT,
+        outputSymbol: "SOL",
+        amountRaw: "100000000",
+        slippageBps: 50,
+        dryRunMode: true,
+      }));
       expect(json.ok).toBe(true);
       expect(json.transactions).toHaveLength(1);
-      expect(json.simulation.targetProgramInvoked).toBe(true);
-      expect(json.simulation.programIdsInvoked).toContain(
+      expect(json.simulation?.targetProgramInvoked).toBe(true);
+      expect(json.simulation?.programIdsInvoked).toContain(
         PROTOCOL_PROGRAM_IDS.jupiter.programId
       );
       const tx = VersionedTransaction.deserialize(
@@ -1243,7 +1252,7 @@ describe("Mainnet Backend Hardening Regressions (HIGH-1/2/3/4 & MEDIUM-1/2/4)", 
     }
   });
 
-  it("MEDIUM-2: POST /api/solana-send forces skipPreflight: false even when caller sends skipPreflight: true", async () => {
+  it("never relays a signed transaction via /api/solana-send even with skipPreflight", async () => {
     resetRateLimitStore();
     const signer = Keypair.generate();
     const msg = new TransactionMessage({
@@ -1263,23 +1272,7 @@ describe("Mainnet Backend Hardening Regressions (HIGH-1/2/3/4 & MEDIUM-1/2/4)", 
       "base64"
     );
 
-    const capturedBodies: Array<{
-      method?: string;
-      params?: [string, { skipPreflight?: boolean }];
-    }> = [];
-    const fakeSig = "5".repeat(88);
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockImplementation(async (_input, init) => {
-        if (typeof init?.body === "string") {
-          capturedBodies.push(JSON.parse(init.body));
-        }
-        return new Response(
-          JSON.stringify({ jsonrpc: "2.0", id: 1, result: fakeSig }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        );
-      });
-
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected RPC"));
     try {
       const req = new NextRequest("http://localhost:3000/api/solana-send", {
         method: "POST",
@@ -1289,20 +1282,11 @@ describe("Mainnet Backend Hardening Regressions (HIGH-1/2/3/4 & MEDIUM-1/2/4)", 
           skipPreflight: true,
         }),
       });
-      const locked = await solanaSendPOST(req.clone() as NextRequest);
-      expect(locked.status).toBe(403);
-      expect((await locked.json()).code).toBe("SIMULATION_ONLY");
+      const res = await solanaSendPOST(req);
+      expect(res.status).toBe(403);
+      expect(res.headers.get("cache-control")).toContain("no-store");
+      expect(await res.json()).toMatchObject({ ok: false, code: "SIMULATION_ONLY", transactions: [] });
       expect(fetchSpy).not.toHaveBeenCalled();
-      // Keep exercising the dormant builder/relay invariants behind the release gate.
-      const gate = vi.spyOn(policy, "canSignMainnet").mockReturnValueOnce(true);
-      const res = await solanaSendPOST(req).finally(() => gate.mockRestore());
-      const json = await res.json();
-      expect(res.status).toBe(200);
-      expect(json.ok).toBe(true);
-      expect(json.signature).toBe(fakeSig);
-      expect(capturedBodies).toHaveLength(1);
-      expect(capturedBodies[0].method).toBe("sendTransaction");
-      expect(capturedBodies[0].params?.[1]?.skipPreflight).toBe(false);
     } finally {
       fetchSpy.mockRestore();
     }

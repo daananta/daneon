@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { detectInstantCommandFromNaturalPrompt } from "@/lib/commands";
 import { computeLpPairingBreakdown } from "@/lib/execution-flow";
+import { canSignMainnet } from "@/lib/execution-policy";
 import {
   buildGenUiMarketContext,
   evaluateGenUiApp,
@@ -69,6 +71,29 @@ const PAXG_POOL: SolanaPool = {
 };
 
 describe("Architecture & blind-stress-test hardening regressions", () => {
+  it("keeps signing exclusive to the Terminal Jupiter swap", () => {
+    expect(canSignMainnet("terminal", "jupiter")).toBe(true);
+    expect(canSignMainnet("terminal", "jito")).toBe(false);
+    for (const surface of ["pipeline", "portfolio"] as const) {
+      expect(canSignMainnet(surface, "jupiter")).toBe(false);
+    }
+  });
+
+  it.each([
+    "src/panels/execution/ExecutionFlowPanel.tsx",
+    "src/panels/portfolio/PortfolioPanel.tsx",
+  ])("keeps signing clients and relay calls out of %s", (path) => {
+    const source = readFileSync(path, "utf8");
+    expect(source).not.toContain("@solana/web3.js");
+    expect(source).not.toMatch(/\b(?:signTransaction|signAllTransactions|signAndSendTransaction)\b/);
+    expect(source).not.toMatch(/\/api\/(?:protocol-tx|solana-send|jupiter-swap)\b/);
+  });
+
+  it.each(["protocol-tx", "solana-send"])("keeps the retired %s route free of build and broadcast code", (route) => {
+    const source = readFileSync(`src/app/api/${route}/route.ts`, "utf8");
+    expect(source).not.toMatch(/@solana\/web3\.js|buildProtocolTransaction|sendRawTransaction|sendTransaction|\bfetch\(/);
+  });
+
   it("H1: isolates sessionId across clients and enforces per-client cap without evicting other clients", () => {
     clearHarnessSessionsForTest();
     const clientA = hashClientKey("203.0.113.10");

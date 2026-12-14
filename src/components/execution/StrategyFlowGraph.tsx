@@ -1202,10 +1202,11 @@ export function StrategyFlowGraph({
   const uid = useMemo(() => rawUid.replace(/[^a-zA-Z0-9_-]/g, ""), [rawUid]);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(640);
+  const hasNodes = graph.nodes.length > 0;
 
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!hasNodes || !el || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver((entries) => {
       const nextWidth = entries[0]?.contentRect?.width;
       if (typeof nextWidth === "number" && Number.isFinite(nextWidth) && nextWidth > 0) {
@@ -1214,7 +1215,7 @@ export function StrategyFlowGraph({
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [hasNodes]);
 
   const targetH = expanded ? 390 : 256;
 
@@ -1722,32 +1723,33 @@ export function StrategyFlowGraph({
                     ? "#cfd2d8"
                     : "#9a9fa8";
 
+              const selectable = node.stepIndex !== undefined;
               const accessibleName = `${
-                node.stepIndex !== undefined
+                selectable
                   ? isVi
                     ? `Bước ${node.stepIndex}`
                     : `Step ${node.stepIndex}`
-                  : ""
+                  : isVi ? "Kịch bản" : "Scenario"
               } ${node.title}${protocolLabel ? ` (${protocolLabel})` : ""} · ${metricText}`.trim();
 
               return (
                 <g
                   key={node.id}
-                  role="button"
-                  tabIndex={0}
+                  role={selectable ? "button" : "img"}
+                  tabIndex={selectable ? 0 : undefined}
                   aria-label={accessibleName}
                   data-testid={`graph-node-${node.id}`}
                   data-step-status={status}
                   transform={`translate(${x}, ${y})`}
                   opacity={isDimmedNode ? 0.78 : 1}
-                  className="cursor-pointer"
+                  className={selectable ? "cursor-pointer" : undefined}
                   style={{ transition: "opacity 150ms ease" }}
                   onMouseEnter={() => onHoverStep(node.id)}
                   onMouseLeave={() => onHoverStep(null)}
                   onFocus={() => onHoverStep(node.id)}
                   onBlur={() => onHoverStep(null)}
-                  onClick={() => onSelectStep(node.id)}
-                  onKeyDown={(e) => {
+                  onClick={selectable ? () => onSelectStep(node.id) : undefined}
+                  onKeyDown={!selectable ? undefined : (e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
                       onSelectStep(node.id);
@@ -1755,7 +1757,7 @@ export function StrategyFlowGraph({
                       e.preventDefault();
                     }
                   }}
-                  onKeyUp={(e) => {
+                  onKeyUp={!selectable ? undefined : (e) => {
                     if (e.key === " ") {
                       e.preventDefault();
                       onSelectStep(node.id);
