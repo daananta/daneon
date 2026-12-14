@@ -101,5 +101,4 @@ export interface WhiteboardGraphState {
 export {
   DEFAULT_NODE_PARAMS,
   applyDagreLayout,
-  createInitialWhiteboardGraph,
 } from "./layout";

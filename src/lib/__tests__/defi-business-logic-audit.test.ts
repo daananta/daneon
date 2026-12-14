@@ -12,7 +12,6 @@ import {
 import { formatUsdCompact } from "@/lib/format";
 import {
   buildGenUiMarketContext,
-  buildLeverageLpCashflowFallbackSpec,
   evaluateGenUiApp,
 } from "@/lib/genui-engine";
 import { evaluateHistoricalBacktest } from "@/lib/genui/historical-backtest";
@@ -20,11 +19,11 @@ import {
   buildWalletPortfolioStressSpec,
   buildWalletSurgerySpec,
 } from "@/lib/genui/presets/wallet-surgery";
-import { compileStrategyIR, validateStrategyIR } from "@/lib/strategy-ir";
+import { buildStarterFallbackIR, compileStrategyIR, validateStrategyIR } from "@/lib/strategy-ir";
 import type { MultiPoolScanEvidence } from "@/lib/genui/types";
 import {
   computeClmmBaseWeight,
-  computeQuantMath,
+  computeClmmSmoothEffectiveApr,
 } from "@/lib/harness/quant-calculator";
 import {
   createInitialPaperWallet,
@@ -34,7 +33,6 @@ import {
 } from "@/lib/paper-wallet";
 import { buildDemoPortfolioAnalytics } from "@/lib/portfolio-analytics";
 import { computeClmmDepositPreview } from "@/lib/protocol-simulate";
-import { computeLpSimulation } from "@/lib/quant";
 import { runMonteCarloSimulation } from "@/lib/quant-pro";
 import {
   computeSinglePoolImpactPct,
@@ -253,7 +251,7 @@ describe("Pure Solana DeFi Business-Logic Audit Regressions (Rules 1-9)", () => 
     expect(emptySnap.riskLevel).toBe("low");
   });
 
-  it("Rule 3: enforces zero out-of-range backtest fees, strict APR monotonicity in quant.ts, and barrier survival in Monte Carlo", () => {
+  it("Rule 3: enforces zero out-of-range backtest fees, strict CLMM APR monotonicity, and barrier survival in Monte Carlo", () => {
     // 1. Out-of-range days earn ZERO LP fees in 90d historical backtest
     const candles = [
       { t: 1, d: "D1", c: 100 },
@@ -282,30 +280,12 @@ describe("Pure Solana DeFi Business-Logic Audit Regressions (Rules 1-9)", () => 
     expect(bt.points[3].strategyUsd).toBe(bt.points[2].strategyUsd);
     expect(bt.points[4].strategyUsd).toBe(bt.points[2].strategyUsd);
 
-    // 2. Widening range in quant.ts computeLpSimulation strictly decreases estFeeApr
-    const narrow = computeLpSimulation({
-      pool: MOCK_SOL_POOL,
-      candles: [],
-      capitalUsd: 5_000,
-      rangeMinPct: -10,
-      rangeMaxPct: 10,
-    });
-    const mid = computeLpSimulation({
-      pool: MOCK_SOL_POOL,
-      candles: [],
-      capitalUsd: 5_000,
-      rangeMinPct: -25,
-      rangeMaxPct: 25,
-    });
-    const wide = computeLpSimulation({
-      pool: MOCK_SOL_POOL,
-      candles: [],
-      capitalUsd: 5_000,
-      rangeMinPct: -50,
-      rangeMaxPct: 50,
-    });
-    expect(narrow.estFeeApr).toBeGreaterThan(mid.estFeeApr!);
-    expect(mid.estFeeApr).toBeGreaterThan(wide.estFeeApr!);
+    // 2. Widening a symmetric range reduces the modeled in-range APR.
+    const apr = (range: number) => computeClmmSmoothEffectiveApr({
+      spotPrice: 100, lowerPrice: 100 - range, upperPrice: 100 + range, baseAprPct: 45,
+    }).effectiveAprPct;
+    expect(apr(10)).toBeGreaterThan(apr(25));
+    expect(apr(25)).toBeGreaterThan(apr(50));
 
     // 3. Monte Carlo barrier survival is strictly tighter for narrower bounds
     const observed = [100, 103, 99, 102, 104, 97, 95, 101, 99].map((close, i) => ({
@@ -336,44 +316,17 @@ describe("Pure Solana DeFi Business-Logic Audit Regressions (Rules 1-9)", () => 
     expect(mcTight.probStayInRangePct).toBeLessThan(mcWide.probStayInRangePct);
   });
 
-  it("Rule 4: enforces Kamino accrued borrow interest, HF < 1.0 liquidation alert, and pure equity+debt breakdown", () => {
-    const res = computeQuantMath({
-      mode: "borrow_liquidation",
-      collateralQty: 100,
-      collateralPriceUsd: 100,
-      debtUsd: 8_200,
-      liquidationThreshold: 0.8,
-      borrowAprPct: 12,
-      yieldAprPct: 20,
-      monthlyWithdrawalUsd: 0,
-      horizonDays: 90,
+  it("Rule 4: includes Kamino interest in the liquidation alert and deducts debt once", () => {
+    const ir = buildStarterFallbackIR("100 SOL Jito Kamino 60% LTV Orca LP for 30 days", "en");
+    const { spec } = compileStrategyIR(ir, {
+      pools: [MOCK_SOL_POOL], primaryPool: MOCK_SOL_POOL, risk: null, jupiter: null, volatility: null,
     });
-    // Collateral $10,000 * 0.80 = $8,000 < $8,200 debt -> HF < 1.0 (LIQUIDATED!)
-    expect(res.metrics.healthFactor).toBeLessThan(1);
-    expect(res.metrics.horizonDebtUsd).toBeGreaterThan(8_200);
-    expect(res.metrics.horizonHealthFactor).toBeLessThan(res.metrics.healthFactor);
-    expect(res.metrics.horizonLiquidationPriceUsd).toBeGreaterThan(res.metrics.liquidationPriceUsd);
-    expect(res.metrics.isLiquidated).toBe(1);
-    expect(res.summary).not.toContain("--");
-    expect(res.summary).toContain("LIQUIDATION WARNING");
-
-    // Fallback Kamino GenUI spec must NOT pad LTV collateral with unearned future fees
-    // Own $5,000 @ 5x leverage = $25,000 total ($20,000 debt); at -20% shock, LP value drops below $20k/0.82 -> HF < 1.0!
-    const spec = buildLeverageLpCashflowFallbackSpec(MOCK_SOL_POOL);
-    const ev = evaluateGenUiApp(
-      spec,
-      { equityUsd: 5_000, leverage: 5, priceMovePct: -20, holdDays: 30 },
-      buildGenUiMarketContext(MOCK_SOL_POOL),
-    );
+    const ev = evaluateGenUiApp(spec, { shockPct: -30, borrowAprPct: 12 }, buildGenUiMarketContext(MOCK_SOL_POOL));
     expect(ev.formulaErrors).toEqual([]);
-    expect(ev.computed.healthFactor).toBeLessThan(1.0);
+    expect(ev.computed.totalDebtUsd).toBeCloseTo(6_000 * (1 + 0.12 * 30 / 365), 6);
+    expect(ev.computed.borrow_kamino_hf).toBeLessThan(1);
     expect(ev.activeDangerCount).toBeGreaterThanOrEqual(1);
-    const breakdown = ev.widgets.find((w) => w.type === "breakdown");
-    expect(breakdown?.type).toBe("breakdown");
-    if (breakdown?.type === "breakdown") {
-      const total = breakdown.items.reduce((s, i) => s + i.value, 0);
-      expect(total).toBeCloseTo(25_000, 1); // Own Equity ($5,000) + Borrowed Debt ($20,000) = 100%
-    }
+    expect(ev.computed.netEquityUsd).toBeCloseTo(ev.computed.totalAssetsUsd - ev.computed.totalDebtUsd, 6);
   });
 
   it("Rule 5: enforces strict floor truncation in uiAmountToRawString, authoritative Solana decimals, and zero-TVL 99.99% impact", () => {

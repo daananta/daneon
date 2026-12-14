@@ -56,7 +56,6 @@ import {
   fetchEvidenceForStrategyIR,
   inferPresetForAsset,
   mergePreservedGenUiValues,
-  patchPinnedGenUiSpecWithLlm,
   translatePromptToStrategyIR,
   tryParseExplicitCommandToIR,
   type StrategyIR,
@@ -271,22 +270,16 @@ async function planTurn(req: AgentGenUiRequest & { signal?: AbortSignal }): Prom
     const pool = ctx?.node.id === node.id ? ctx.evidence.primaryPool : null;
     const editable = ctx?.spec ?? node.genUiApp;
     const local = tryApplyLocalGenUiPatch(editable, target, comment, pool, isVi, node.genUiValues);
-    const proposed = !local.applied && llm.ok && llm.config.apiKey ? await patchPinnedGenUiSpecWithLlm({
-      prompt: comment, currentSpec: editable, pinnedTarget, pool, locale: uiLocale,
-      config: { ...llm.config, signal },
-    }) : null;
-    llmCallsUsed = proposed?.llmCallsUsed ?? 0;
-    llmUsage = proposed?.usage ?? null;
-    const spec = local.applied ? local.nextSpec : proposed?.spec;
-    if (!spec) return replyOnly(tr(
+    if (!local.applied) return replyOnly(tr(
       "Chưa chỉnh sửa. Hãy ghi rõ nhãn mới hoặc một thay đổi hiển thị cho phần tử ghim. Sửa LTV, vốn hoặc DEX trong chat.",
       "No changes. Specify a new label or one supported display change for this pin. Edit LTV, principal or venue in chat."));
+    const spec = local.nextSpec;
     const updated = { ...node, genUiApp: spec, genUiValues: mergePreservedGenUiValues(spec, node.genUiValues) };
     return finalize({
-      action: "update_genui", updatedNodeId: node.id, reply: local.applied ? local.summary : proposed!.reply, toolTrace: [],
-      followUpPrompts: [], newlyAddedNodeIds: [], mathAudit: spec.mathAudit, plannerSource: local.applied ? "local" : "llm",
+      action: "update_genui", updatedNodeId: node.id, reply: local.summary, toolTrace: [],
+      followUpPrompts: [], newlyAddedNodeIds: [], mathAudit: spec.mathAudit, plannerSource: "local",
       nextGraph: { ...currentGraph, nodes: currentGraph.nodes.map(n => n.id === node.id ? updated : n) },
-    }, llmCallsUsed, llmUsage);
+    }, 0);
   }
 
   // 2. Structural Address Guard (0 Regex, 0 LLM calls)

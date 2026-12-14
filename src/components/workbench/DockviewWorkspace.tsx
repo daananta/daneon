@@ -41,12 +41,11 @@ import { PanelRenderer } from "@/panels/PanelRenderer";
 import { NewTabPanel } from "@/panels/new-tab/NewTabPanel";
 import type { LivePriceTickEvent } from "@/components/terminal/TradingViewChart";
 import {
-  DOCK_LAYOUT_V2_STORAGE_KEY,
   DOCK_LAYOUT_V3_STORAGE_KEY,
   LEGACY_DOCK_LAYOUT_V2_KEY,
 } from "@/lib/storage-keys";
 
-export { DOCK_LAYOUT_V2_STORAGE_KEY, DOCK_LAYOUT_V3_STORAGE_KEY };
+export { DOCK_LAYOUT_V3_STORAGE_KEY };
 
 function PanelChunkSkeleton() {
   return (
@@ -246,7 +245,6 @@ export interface DockviewWorkspaceProps {
   activePool: SolanaPool | null;
   activePoolAddress: string;
   focusNodeRequest: { nodeId: string; seq: number } | null;
-  onLayoutChange: (layout: Record<string, unknown> | null) => void;
   onCreateNewTab: () => void;
   onEnsureNewTab: () => void;
   onTransformNewTabToPool: (nodeId: string, pool: SolanaPool) => void;
@@ -257,13 +255,11 @@ export interface DockviewWorkspaceProps {
   onApplyAmountToSwap?: import("@/terminal/swap-prefill").ApplyUsdcBuy;
   pendingAiNodeId?: string | null;
   aiRunning?: boolean;
-  onRunSlashCommand?: (cmd: ParsedSlashCommand) => void;
   onUpdateNode: (
     nodeId: string,
     updater: (prev: WhiteboardNodeItem) => WhiteboardNodeItem
   ) => void;
   onRemoveNode: (nodeId: string) => void;
-  onBranchNode: (nodeId: string) => void;
   onEvolveGenUi: (nodeId: string) => void;
   onPatchGenUiSpec?: (nodeId: string, nextSpec: GenUiAppSpec) => void;
   onSubmitPinnedEdit?: (
@@ -681,7 +677,6 @@ export function DockviewWorkspace({
   activePool,
   activePoolAddress,
   focusNodeRequest,
-  onLayoutChange,
   onCreateNewTab,
   onEnsureNewTab,
   onTransformNewTabToPool,
@@ -694,7 +689,6 @@ export function DockviewWorkspace({
   aiRunning = false,
   onUpdateNode,
   onRemoveNode,
-  onBranchNode,
   onEvolveGenUi,
   onPatchGenUiSpec,
   onSubmitPinnedEdit,
@@ -719,6 +713,7 @@ export function DockviewWorkspace({
   const { locale, t, tk } = useLanguage();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const apiRef = useRef<DockviewApi | null>(null);
+  const didRestoreLayoutRef = useRef(false);
   const suppressRemoveRef = useRef(false);
   const layoutSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastFocusSeqRef = useRef(0);
@@ -740,14 +735,12 @@ export function DockviewWorkspace({
   const headerActionHostMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
 
   // Refs for latest callbacks & data inside Dockview imperative event listeners
-  const onLayoutChangeRef = useRef(onLayoutChange);
   const onRemoveNodeRef = useRef(onRemoveNode);
   const onEnsureNewTabRef = useRef(onEnsureNewTab);
   const onSelectNodeRef = useRef(onSelectNode);
   const onSwapVisibilityChangeRef = useRef(onSwapVisibilityChange);
   const onHandleReadyRef = useRef(onHandleReady);
   const localeRef = useRef(locale);
-  const graphNodesRef = useRef<WhiteboardNodeItem[]>(graph.nodes);
   const hydrated = useWorkbenchStore((s) => s.hydrated);
   const selectedNodeId = useWorkbenchStore((s) => s.selectedNodeId);
   const didRestoreSelectedAfterHydrationRef = useRef(false);
@@ -831,14 +824,12 @@ export function DockviewWorkspace({
   const poolsByAddressRef = useRef(poolsByAddress);
 
   useEffect(() => {
-    onLayoutChangeRef.current = onLayoutChange;
     onRemoveNodeRef.current = onRemoveNode;
     onEnsureNewTabRef.current = onEnsureNewTab;
     onSelectNodeRef.current = onSelectNode;
     onSwapVisibilityChangeRef.current = onSwapVisibilityChange;
     onHandleReadyRef.current = onHandleReady;
     localeRef.current = locale;
-    graphNodesRef.current = graph.nodes;
     poolsByAddressRef.current = poolsByAddress;
   });
 
@@ -1012,7 +1003,7 @@ export function DockviewWorkspace({
   const syncTradesAutoCollapseForNode = useCallback(
     (api: DockviewApi, nodeId: string | null | undefined) => {
       if (!nodeId) return;
-      const node = graphNodesRef.current.find((n) => n.id === nodeId);
+      const node = useWorkbenchStore.getState().graph.nodes.find((n) => n.id === nodeId);
       if (!node) return;
 
       const contextKey = `${node.id}:${node.kind}`;
@@ -1320,6 +1311,117 @@ export function DockviewWorkspace({
     }
   }, [applyCoreConstraints]);
 
+  // Restore only layouts with both utility panes and no legacy chart.
+  const restoreOrBuild = useCallback(
+    (rawLayout: Record<string, unknown> | null) => {
+      const api = apiRef.current;
+      if (!api) return;
+      // /load sets the store synchronously, before React renders the new graph.
+      const currentNodes = useWorkbenchStore.getState().graph.nodes;
+      let restoredOk = false;
+      if (rawLayout) {
+        suppressRemoveRef.current = true;
+        try {
+          api.fromJSON(rawLayout as unknown as SerializedDockview);
+          const hasUtilities =
+            Boolean(api.getPanel(CORE_STATS_ID)) &&
+            Boolean(api.getPanel(CORE_TRADES_ID));
+          const hasLegacyChart = Boolean(api.getPanel(LEGACY_CORE_CHART_ID));
+          restoredOk = hasUtilities && !hasLegacyChart;
+          if (restoredOk) {
+            const validIds = new Set(currentNodes.map((n) => n.id));
+            for (const panel of [...api.panels]) {
+              const nid = extractNodeIdFromPanelId(panel.id);
+              if (nid && !validIds.has(nid)) {
+                api.removePanel(panel);
+              }
+            }
+            for (const node of currentNodes) {
+              const pid = dynamicPanelId(node.id);
+              if (!api.getPanel(pid)) {
+                const anchor = findCenterAnchor(api);
+                api.addPanel({
+                  id: pid,
+                  component: "dynamic-node",
+                  title: localizeNodeTitle(
+                    node,
+                    localeRef.current,
+                    poolsByAddressRef.current,
+                    currentNodes
+                  ),
+                  params: { nodeId: node.id },
+                  minimumWidth: 320,
+                  minimumHeight: 150,
+                  ...(anchor
+                    ? {
+                        position: {
+                          referencePanel: anchor.referencePanel,
+                          direction: anchor.direction,
+                        },
+                      }
+                    : {}),
+                });
+              }
+            }
+            if (currentNodes.length > 0) {
+              const staleBoot = api.getPanel(CORE_BOOT_ID);
+              if (staleBoot) {
+                api.removePanel(staleBoot);
+              }
+            } else if (!api.getPanel(CORE_BOOT_ID)) {
+              const tradesPanel = api.getPanel(CORE_TRADES_ID);
+              const statsPanel = api.getPanel(CORE_STATS_ID);
+              const refPanel = tradesPanel ?? statsPanel;
+              if (refPanel) {
+                api.addPanel({
+                  id: CORE_BOOT_ID,
+                  component: "boot",
+                  title: "",
+                  minimumWidth: 320,
+                  minimumHeight: 150,
+                  position: {
+                    referencePanel: refPanel,
+                    direction: tradesPanel ? "above" : "left",
+                  },
+                });
+                tradesPanel?.group.api.setSize({
+                  height: TRADES_COLLAPSED_HEIGHT,
+                });
+                setBottomSnapStage("compact");
+              }
+            }
+          }
+        } catch {
+          restoredOk = false;
+        } finally {
+          suppressRemoveRef.current = false;
+        }
+      }
+
+      if (!restoredOk) {
+        buildDefaultLayout(api);
+      } else {
+        applyCoreConstraints(api);
+        syncGroupHeaderState(api);
+        const storedSelected = useWorkbenchStore.getState().selectedNodeId;
+        const targetPanel = storedSelected
+          ? api.getPanel(dynamicPanelId(storedSelected))
+          : api.panels.find(
+              (p) => p.id.startsWith(DYNAMIC_PANEL_PREFIX) && p.api.isActive
+            );
+        if (targetPanel) {
+          targetPanel.api.setActive();
+          const nid = extractNodeIdFromPanelId(targetPanel.id);
+          if (nid) {
+            onSelectNodeRef.current(nid);
+            syncTradesAutoCollapseForNode(api, nid);
+          }
+        }
+      }
+    },
+    [applyCoreConstraints, buildDefaultLayout, syncGroupHeaderState, syncTradesAutoCollapseForNode]
+  );
+
   // Mount Dockview instance once
   useEffect(() => {
     const el = containerRef.current;
@@ -1412,122 +1514,9 @@ export function DockviewWorkspace({
 
     apiRef.current = api;
 
-    // Restore persisted v3 layout ONLY when both locked utility panes exist and legacy dock_chart is absent
-    const restoreOrBuild = (rawLayout: Record<string, unknown> | null) => {
-      let restoredOk = false;
-      if (rawLayout) {
-        suppressRemoveRef.current = true;
-        try {
-          api.fromJSON(rawLayout as unknown as SerializedDockview);
-          const hasUtilities =
-            Boolean(api.getPanel(CORE_STATS_ID)) &&
-            Boolean(api.getPanel(CORE_TRADES_ID));
-          const hasLegacyChart = Boolean(api.getPanel(LEGACY_CORE_CHART_ID));
-          restoredOk = hasUtilities && !hasLegacyChart;
-          if (restoredOk) {
-            const validIds = new Set(graphNodesRef.current.map((n) => n.id));
-            for (const panel of [...api.panels]) {
-              const nid = extractNodeIdFromPanelId(panel.id);
-              if (nid && !validIds.has(nid)) {
-                api.removePanel(panel);
-              }
-            }
-            for (const node of graphNodesRef.current) {
-              const pid = dynamicPanelId(node.id);
-              if (!api.getPanel(pid)) {
-                const anchor = findCenterAnchor(api);
-                api.addPanel({
-                  id: pid,
-                  component: "dynamic-node",
-                  title: localizeNodeTitle(
-                    node,
-                    localeRef.current,
-                    poolsByAddressRef.current,
-                    graphNodesRef.current
-                  ),
-                  params: { nodeId: node.id },
-                  minimumWidth: 320,
-                  minimumHeight: 150,
-                  ...(anchor
-                    ? {
-                        position: {
-                          referencePanel: anchor.referencePanel,
-                          direction: anchor.direction,
-                        },
-                      }
-                    : {}),
-                });
-              }
-            }
-            if (graphNodesRef.current.length > 0) {
-              const staleBoot = api.getPanel(CORE_BOOT_ID);
-              if (staleBoot) {
-                api.removePanel(staleBoot);
-              }
-            } else if (!api.getPanel(CORE_BOOT_ID)) {
-              const tradesPanel = api.getPanel(CORE_TRADES_ID);
-              const statsPanel = api.getPanel(CORE_STATS_ID);
-              const refPanel = tradesPanel ?? statsPanel;
-              if (refPanel) {
-                api.addPanel({
-                  id: CORE_BOOT_ID,
-                  component: "boot",
-                  title: "",
-                  minimumWidth: 320,
-                  minimumHeight: 150,
-                  position: {
-                    referencePanel: refPanel,
-                    direction: tradesPanel ? "above" : "left",
-                  },
-                });
-                tradesPanel?.group.api.setSize({
-                  height: TRADES_COLLAPSED_HEIGHT,
-                });
-                setBottomSnapStage("compact");
-              }
-            }
-          }
-        } catch {
-          restoredOk = false;
-        } finally {
-          suppressRemoveRef.current = false;
-        }
-      }
-
-      if (!restoredOk) {
-        buildDefaultLayout(api);
-      } else {
-        applyCoreConstraints(api);
-        syncGroupHeaderState(api);
-        // Only sync active tab here once Zustand hydration has completed;
-        // otherwise wait for the post-hydration graph sync effect so we never clobber persisted selectedNodeId.
-        if (useWorkbenchStore.getState().hydrated) {
-          const storedSelected = useWorkbenchStore.getState().selectedNodeId;
-          const targetPanel = storedSelected
-            ? api.getPanel(dynamicPanelId(storedSelected))
-            : api.panels.find(
-                (p) => p.id.startsWith(DYNAMIC_PANEL_PREFIX) && p.api.isActive
-              );
-          if (targetPanel) {
-            targetPanel.api.setActive();
-            const nid = extractNodeIdFromPanelId(targetPanel.id);
-            if (nid) {
-              onSelectNodeRef.current(nid);
-              syncTradesAutoCollapseForNode(api, nid);
-            }
-          }
-        }
-      }
-    };
-
-    restoreOrBuild(readDockLayoutV3());
-    if (el.clientWidth > 0 && el.clientHeight > 0) {
-      api.layout(Math.floor(el.clientWidth), Math.floor(el.clientHeight));
-      syncGroupHeaderState(api);
-    }
-
-    // Debounced layout persistence to daneon_dock_layout_v3 + Zustand
+    // Do not persist the empty or partially restored layout.
     const layoutDisp = api.onDidLayoutChange(() => {
+      if (!didRestoreLayoutRef.current) return;
       if (suppressRemoveRef.current) return;
       syncGroupHeaderState(api);
       if (layoutSaveTimerRef.current) {
@@ -1545,7 +1534,6 @@ export function DockviewWorkspace({
           if (!hasUtilities || !hasCenter || api.getPanel(CORE_BOOT_ID)) return;
           const json = api.toJSON() as unknown as Record<string, unknown>;
           writeDockLayoutV3(json);
-          onLayoutChangeRef.current(json);
         } catch {
           // Ignore transient serialization failure
         }
@@ -1611,7 +1599,7 @@ export function DockviewWorkspace({
     // Activating a center panel selects that node cleanly & auto-collapses/restores bottom Trades pane
     const activeDisp = api.onDidActivePanelChange((ev) => {
       if (!ev?.panel) return;
-      if (!useWorkbenchStore.getState().hydrated) return;
+      if (!didRestoreLayoutRef.current || suppressRemoveRef.current) return;
       const curSelected = useWorkbenchStore.getState().selectedNodeId;
       const nodeId = extractNodeIdFromPanelId(ev.panel.id);
       if (nodeId) {
@@ -1686,7 +1674,9 @@ export function DockviewWorkspace({
         }
       },
       applyLayoutJson: (layout) => {
+        if (!didRestoreLayoutRef.current || apiRef.current !== api) return;
         restoreOrBuild(layout);
+        writeDockLayoutV3(apiRef.current.toJSON() as unknown as Record<string, unknown>);
       },
       resetLayout: () => {
         lastAutoTradesContextRef.current = "";
@@ -1696,9 +1686,8 @@ export function DockviewWorkspace({
         try {
           const json = api.toJSON() as unknown as Record<string, unknown>;
           writeDockLayoutV3(json);
-          onLayoutChangeRef.current(json);
         } catch {
-          onLayoutChangeRef.current(null);
+          // V3 was cleared above, so the next mount will rebuild the default.
         }
       },
       activatePanelForNode: (nodeId) => {
@@ -1730,17 +1719,32 @@ export function DockviewWorkspace({
       activeDisp.dispose();
       api.dispose();
       apiRef.current = null;
+      didRestoreLayoutRef.current = false;
+      didRestoreSelectedAfterHydrationRef.current = false;
       leftHostMap.clear();
       setPortalPanels([]);
       setHeaderActionHosts([]);
     };
   }, [
     buildDefaultLayout,
+    restoreOrBuild,
     applyCoreConstraints,
     applySwapVisibility,
     syncGroupHeaderState,
     syncTradesAutoCollapseForNode,
   ]);
+
+  useEffect(() => {
+    const api = apiRef.current;
+    if (!hydrated || !api || didRestoreLayoutRef.current) return;
+    restoreOrBuild(readDockLayoutV3());
+    didRestoreLayoutRef.current = true;
+    const el = containerRef.current;
+    if (el && el.clientWidth > 0 && el.clientHeight > 0) {
+      api.layout(Math.floor(el.clientWidth), Math.floor(el.clientHeight));
+      syncGroupHeaderState(api);
+    }
+  }, [hydrated, restoreOrBuild, syncGroupHeaderState]);
 
   // Keep locked utility pane titles & center node titles synced with VI/EN language switch & pools
   useEffect(() => {
@@ -1779,7 +1783,7 @@ export function DockviewWorkspace({
   // Sync ALL center workspace nodes <-> uniform closeable Dockview tabs automatically
   useEffect(() => {
     const api = apiRef.current;
-    if (!api) return;
+    if (!api || !didRestoreLayoutRef.current) return;
 
     const wasHydratedBeforeSync = didRestoreSelectedAfterHydrationRef.current;
     const prevKinds = prevNodeKindsRef.current;
@@ -2268,7 +2272,6 @@ export function DockviewWorkspace({
             mode="dock"
             onUpdateNode={onUpdateNode}
             onRemoveNode={onRemoveNode}
-            onBranchNode={onBranchNode}
             onEvolveGenUi={onEvolveGenUi}
             onFocusNode={(nid) =>
               apiRef.current?.getPanel(dynamicPanelId(nid))?.api.setActive()

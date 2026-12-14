@@ -17,7 +17,6 @@ import {
 import { formatTokenPrice } from "@/lib/format";
 import {
   buildGenUiMarketContext,
-  buildLeverageLpCashflowFallbackSpec,
   evaluateGenUiApp,
   resolveSpecCoupledPool,
   type GenUiAppSpec,
@@ -99,7 +98,19 @@ function compactDrillDownLabel(
   return act.label;
 }
 
-export function GenUiPanel({
+export function GenUiPanel(props: GenUiPanelProps) {
+  const { t } = useLanguage();
+  if (!props.spec) {
+    return (
+      <div role="status" className="flex h-full items-center justify-center p-4 text-center">
+        {t("Không có dữ liệu mô phỏng cho tab này.", "Simulation unavailable for this tab.")}
+      </div>
+    );
+  }
+  return <SimulationPanel {...props} spec={props.spec} />;
+}
+
+function SimulationPanel({
   node,
   title,
   spec,
@@ -120,7 +131,7 @@ export function GenUiPanel({
   isAiRunning = false,
   onPatchGenUiSpec,
   onSubmitPinnedEdit,
-}: GenUiPanelProps) {
+}: GenUiPanelProps & { spec: GenUiAppSpec }) {
   const { locale, t } = useLanguage();
   const isVi = locale === "vi";
   const [selectedStage, setActiveStage] = useState<"analyze" | "execute">(
@@ -140,7 +151,7 @@ export function GenUiPanel({
     Record<string, GenUiSpecHistoryState>
   >({});
   const panelContainerRef = useRef<HTMLDivElement | null>(null);
-  const updatingSpecRef = useRef<GenUiAppSpec | undefined>(spec);
+  const updatingSpecRef = useRef(spec);
   const prevAiRunningRef = useRef<boolean>(isAiRunning);
 
   const strategyRuns = useWorkbenchStore((s) => s.strategyRuns);
@@ -152,7 +163,7 @@ export function GenUiPanel({
   const historyNodeKey = nodeIdProp ?? "inline";
   const trackedSpecRef = useRef<{
     nodeKey: string;
-    spec: GenUiAppSpec | undefined;
+    spec: GenUiAppSpec;
   }>({
     nodeKey: historyNodeKey,
     spec,
@@ -183,12 +194,8 @@ export function GenUiPanel({
   const canUndo = pastCount > 0;
   const canRedo = futureCount > 0;
 
-  const baseSpec = useMemo(
-    () => spec ?? buildLeverageLpCashflowFallbackSpec(pool, isVi),
-    [spec, pool, isVi]
-  );
   const localizedSpecResult = useMemo(() => {
-    const irRecompiled = recompileGenUiSpecForLocale(baseSpec, locale);
+    const irRecompiled = recompileGenUiSpecForLocale(spec, locale);
     if (irRecompiled.recompiled) {
       return {
         spec: irRecompiled.spec,
@@ -196,10 +203,10 @@ export function GenUiPanel({
       };
     }
     return {
-      spec: localizeGenUiSpecForLocale(baseSpec, locale),
+      spec: localizeGenUiSpecForLocale(spec, locale),
       title: localizeGenUiTitle(title, locale),
     };
-  }, [baseSpec, locale, title]);
+  }, [spec, locale, title]);
   const effectiveSpec = localizedSpecResult.spec;
   const localizedTitle = localizedSpecResult.title;
 
@@ -208,16 +215,16 @@ export function GenUiPanel({
   // Single Source of Truth: couple `(symbol, mint, priceUsd)` directly to this tab/spec's
   // target asset so the top-right price pill & live ticks NEVER pair `SOL` with `WIF`'s price!
   const coupledTarget = useMemo(
-    () => resolveSpecCoupledPool(baseSpec, pool, allStorePools),
-    [baseSpec, pool, allStorePools]
+    () => resolveSpecCoupledPool(spec, pool, allStorePools),
+    [spec, pool, allStorePools]
   );
   const coupledBasePool = coupledTarget.pool;
   const liveTick = useLiveMintTick(coupledTarget.mint);
   const specEvaluatedSpot =
-    typeof baseSpec.evaluatedSpotPriceUsd === "number" &&
-    Number.isFinite(baseSpec.evaluatedSpotPriceUsd) &&
-    baseSpec.evaluatedSpotPriceUsd > 0
-      ? baseSpec.evaluatedSpotPriceUsd
+    typeof spec.evaluatedSpotPriceUsd === "number" &&
+    Number.isFinite(spec.evaluatedSpotPriceUsd) &&
+    spec.evaluatedSpotPriceUsd > 0
+      ? spec.evaluatedSpotPriceUsd
       : null;
   const liveTickSpot =
     liveTick.priceUsd !== null &&
@@ -232,7 +239,7 @@ export function GenUiPanel({
       ? coupledBasePool.priceUsd
       : null;
   const preferredSnapshotSpot = specEvaluatedSpot ?? liveTickSpot ?? poolSpot;
-  const snapshotKey = `${node?.id ?? "inline"}::${baseSpec.specId ?? ""}::${coupledTarget.symbol}::${coupledBasePool?.address ?? ""}::${spec?.mathAudit?.verifiedAt ?? ""}::${specEvaluatedSpot ?? ""}`;
+  const snapshotKey = `${node?.id ?? "inline"}::${spec.specId ?? ""}::${coupledTarget.symbol}::${coupledBasePool?.address ?? ""}::${spec.mathAudit?.verifiedAt ?? ""}::${specEvaluatedSpot ?? ""}`;
   const [lockedSpot, setLockedSpot] = useState<{
     key: string;
     priceUsd: number | null;
@@ -445,21 +452,13 @@ export function GenUiPanel({
   const isConnectorActive =
     activeStage === "execute" || latestRunDoneSteps > 0;
 
-  // Track per-node spec history (capped at 5) for LLM update_genui & external spec mutations
+  // Track per-node spec history (capped at 5) for external spec updates
   useEffect(() => {
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled) return;
       const prev = trackedSpecRef.current;
       if (prev.nodeKey !== historyNodeKey) {
-        trackedSpecRef.current = { nodeKey: historyNodeKey, spec };
-        return;
-      }
-      if (!spec) {
-        trackedSpecRef.current = { nodeKey: historyNodeKey, spec: undefined };
-        return;
-      }
-      if (!prev.spec) {
         trackedSpecRef.current = { nodeKey: historyNodeKey, spec };
         return;
       }
@@ -486,7 +485,7 @@ export function GenUiPanel({
   const handleUndo = useCallback(() => {
     const currentHistory =
       historyByNodeRef.current[historyNodeKey] ?? createEmptySpecHistory();
-    const currentSpec = trackedSpecRef.current.spec ?? spec ?? baseSpec;
+    const currentSpec = trackedSpecRef.current.spec;
     const transition = undoSpecHistory(
       currentHistory,
       currentSpec,
@@ -506,12 +505,12 @@ export function GenUiPanel({
     setHistoryByNode(nextMap);
     setPinnedTarget(null);
     applySpecUpdate(transition.nextSpec);
-  }, [historyNodeKey, spec, baseSpec, applySpecUpdate]);
+  }, [historyNodeKey, applySpecUpdate]);
 
   const handleRedo = useCallback(() => {
     const currentHistory =
       historyByNodeRef.current[historyNodeKey] ?? createEmptySpecHistory();
-    const currentSpec = trackedSpecRef.current.spec ?? spec ?? baseSpec;
+    const currentSpec = trackedSpecRef.current.spec;
     const transition = redoSpecHistory(
       currentHistory,
       currentSpec,
@@ -531,7 +530,7 @@ export function GenUiPanel({
     setHistoryByNode(nextMap);
     setPinnedTarget(null);
     applySpecUpdate(transition.nextSpec);
-  }, [historyNodeKey, spec, baseSpec, applySpecUpdate]);
+  }, [historyNodeKey, applySpecUpdate]);
 
   // Keyboard shortcuts: Cmd/Ctrl+Z (Undo), Cmd/Ctrl+Shift+Z or Ctrl+Y (Redo) when panel is active
   useEffect(() => {
@@ -712,7 +711,7 @@ export function GenUiPanel({
         values
       );
       if (localPatched.applied) {
-        const prevSpecSnapshot = trackedSpecRef.current.spec ?? spec ?? baseSpec;
+        const prevSpecSnapshot = trackedSpecRef.current.spec;
         const nextHistory = pushSpecHistorySnapshot(
           historyByNodeRef.current[historyNodeKey] ?? createEmptySpecHistory(),
           prevSpecSnapshot,
@@ -776,7 +775,7 @@ export function GenUiPanel({
         return;
       }
 
-      // 2. Escalate cleanly to surgical LLM update_genui
+      // 2. Let the planner validate the pinned edit against the current session.
       setPinnedTarget(null);
       setInspectMode(false);
       updatingSpecRef.current = spec;
@@ -785,7 +784,6 @@ export function GenUiPanel({
     },
     [
       effectiveSpec,
-      baseSpec,
       historyNodeKey,
       livePool,
       isVi,

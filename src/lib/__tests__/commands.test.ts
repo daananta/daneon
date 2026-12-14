@@ -1,30 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   SLASH_COMMAND_CATALOG,
-  WORKSPACES_STORAGE_KEY,
   computeRsi14,
-  deleteSavedWorkspace,
   detectInstantCommandFromNaturalPrompt,
-  loadSavedWorkspaces,
   parseSlashCommand,
-  upsertSavedWorkspace,
 } from "@/lib/commands";
-import { DEFAULT_NODE_PARAMS } from "@/whiteboard/layout";
-import type { WhiteboardGraphState } from "@/whiteboard/types";
-
-const SAMPLE_GRAPH: WhiteboardGraphState = {
-  nodes: [
-    {
-      id: "node_pool_1",
-      kind: "pool-root",
-      title: "SOL / USDC",
-      poolAddress: "pool_sol_usdc",
-      collapsed: false,
-      params: { ...DEFAULT_NODE_PARAMS },
-    },
-  ],
-  edges: [],
-};
 
 describe("computeRsi14", () => {
   it("returns null when fewer than 15 valid closes are provided", () => {
@@ -88,6 +68,7 @@ describe("parseSlashCommand", () => {
 
     expect(parseSlashCommand("/save My Strategy")).toEqual({ kind: "save", name: "My Strategy" });
     expect(parseSlashCommand("/save")).toEqual({ kind: "save", name: "Workspace" });
+    expect(parseSlashCommand("/load")).toEqual({ kind: "load", name: "" });
     expect(parseSlashCommand("/load My Strategy")).toEqual({ kind: "load", name: "My Strategy" });
     expect(parseSlashCommand("/reset")).toEqual({ kind: "reset" });
 
@@ -166,56 +147,5 @@ describe("detectInstantCommandFromNaturalPrompt", () => {
       expect(item.labelVi.toLowerCase()).not.toContain("whiteboard");
       expect(item.labelEn.toLowerCase()).not.toContain("whiteboard");
     }
-  });
-});
-
-describe("named workspace persistence store", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("is SSR-safe when window is undefined", () => {
-    expect(loadSavedWorkspaces()).toEqual([]);
-    expect(upsertSavedWorkspace("Test", SAMPLE_GRAPH, "pool_sol_usdc")).toHaveLength(1);
-    expect(deleteSavedWorkspace("missing")).toEqual([]);
-  });
-
-  it("persists, upserts case-insensitively, sorts newest-first, and deletes via localStorage", () => {
-    const store = new Map<string, string>();
-    const mockStorage = {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        store.set(k, v);
-      },
-      removeItem: (k: string) => {
-        store.delete(k);
-      },
-      clear: () => store.clear(),
-      key: () => null,
-      length: 0,
-    };
-    vi.stubGlobal("window", { localStorage: mockStorage });
-
-    const first = upsertSavedWorkspace("ChienLuocSOL", SAMPLE_GRAPH, "pool_sol_usdc");
-    expect(first).toHaveLength(1);
-    expect(first[0].name).toBe("ChienLuocSOL");
-    expect(first[0].nodeCount).toBe(1);
-    expect(store.has(WORKSPACES_STORAGE_KEY)).toBe(true);
-
-    // Second workspace + case-insensitive upsert of first
-    upsertSavedWorkspace("RWA Desk", SAMPLE_GRAPH, "pool_nvdax");
-    const updated = upsertSavedWorkspace(
-      "chienluocsol",
-      { ...SAMPLE_GRAPH, nodes: [...SAMPLE_GRAPH.nodes, { ...SAMPLE_GRAPH.nodes[0], id: "node_2" }] },
-      "pool_sol_usdc",
-    );
-    expect(updated).toHaveLength(2);
-    expect(updated[0].id).toBe(first[0].id);
-    expect(updated[0].nodeCount).toBe(2);
-
-    const afterDelete = deleteSavedWorkspace(first[0].id);
-    expect(afterDelete).toHaveLength(1);
-    expect(afterDelete[0].name).toBe("RWA Desk");
-    expect(loadSavedWorkspaces()).toHaveLength(1);
   });
 });

@@ -8,7 +8,7 @@ import { readIntent } from "../harness/intent";
 import { mismatch } from "../harness/intent-check";
 import { clearHarnessSessionsForTest } from "../harness/session-store";
 import {
-  buildStarterFallbackIR, compileStrategyIR, patchPinnedGenUiSpecWithLlm, translatePromptToStrategyIR, validateStrategyIR,
+  buildStarterFallbackIR, compileStrategyIR, translatePromptToStrategyIR, validateStrategyIR,
 } from "../strategy-ir";
 import { recompileGenUiSpecForLocale } from "../strategy-ir/recompile";
 import recorded from "./fixtures/assistant-deepseek.json";
@@ -179,23 +179,16 @@ describe("simulated provider, never a live model", () => {
     expect(r.nextGraph).toEqual(base.currentGraph);
   });
 
-  it("a pin can rename only the targeted control. A model response cannot smuggle in 65% LTV", async () => {
+  it("edits only the pinned label locally and refuses ambiguous changes without contacting the LLM", async () => {
     const original = await runAgentGenUi({ ...base, prompt: chain });
     const node = original.nextGraph.nodes.find(n => n.genUiApp)!;
     const currentSpec = node.genUiApp!;
     const slider = currentSpec.inputs.find(i => i.key === "capitalQty")!;
     const pinnedTarget = { nodeId: node.id, targetId: "input-capital", inputKey: slider.key, kind: "input", label: slider.label };
-    const param = { config, pool: SOL_POOL, currentSpec, pinnedTarget, locale: "en" as const, prompt: "Shorten this label" };
-    const changed = structuredClone(currentSpec);
-    changed.inputs.find(i => i.key === "ltvPct")!.defaultValue = 65;
-    fake.mockResolvedValueOnce(answer(JSON.stringify({ spec: changed, reply: "Renamed" })));
-    expect((await patchPinnedGenUiSpecWithLlm(param)).spec).toBeNull();
-    const label = slider.label.split(" ").at(-1)!;
-    fake.mockResolvedValueOnce(answer(JSON.stringify({ label })));
-    const shorter = await patchPinnedGenUiSpecWithLlm(param);
-    expect(shorter.spec?.inputs.find(i => i.key === "capitalQty")?.label).toBe(label);
-    expect(JSON.stringify(fake.mock.calls)).not.toMatch(/executionSteps|ltvPct|strategySource/);
+    vi.stubEnv("LLM_API_KEY", "fixture");
     const req = { ...base, pinnedTarget, currentGraph: original.nextGraph, sessionId: original.sessionId, prompt: "Rename the capital slider to My Savings" };
+    const shorter = await runAgentGenUi({ ...req, prompt: "Shorten this label" });
+    expect(shorter).toMatchObject({ action: "reply", llmCallsUsed: 0, nextGraph: original.nextGraph });
     const result = await runAgentGenUi(req);
     expect(result.action).toBe("update_genui");
     const spec = result.nextGraph.nodes.find(n => n.id === node.id)!.genUiApp!;
@@ -206,7 +199,7 @@ describe("simulated provider, never a live model", () => {
     expect(recompileGenUiSpecForLocale(spec, "vi").spec.inputs.find(i => i.key === slider.key)?.label).toBe("My Savings");
     expect((await runAgentGenUi({ ...req, pinnedTarget: { ...pinnedTarget, nodeId: "missing" } })).action).toBe("reply");
     expect((await runAgentGenUi({ ...req, prompt: "Change protocol, raise LTV and execute" })).action).toBe("reply");
-    expect(fake).toHaveBeenCalledTimes(2);
+    expect(fake).not.toHaveBeenCalled();
   });
 });
 

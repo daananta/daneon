@@ -44,7 +44,6 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
-    "@a2ui/web_core": "0.17.0",
     "@tailwindcss/turbopack": "4.3.3",
     "@testing-library/react": "^16.3.3",
     "@types/bn.js": "^5.2.0",

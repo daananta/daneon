@@ -29,7 +29,7 @@ import { raceWithSignal } from "../server-state";
 import { SOL_MINT, USDC_MINT } from "../solana-assets";
 import * as chain from "../solana-onchain";
 import * as walletRpc from "../solana-wallet-rpc";
-import { patchPinnedGenUiSpecWithLlm, resolveLlmConfig, translatePromptToStrategyIR } from "../strategy-ir/llm-translator";
+import { resolveLlmConfig, translatePromptToStrategyIR } from "../strategy-ir/llm-translator";
 import { SOL_POOL } from "./helpers/pbt-strategy-ir-arbs";
 
 const graph = { nodes: [], edges: [] };
@@ -211,13 +211,13 @@ describe("daily LLM attempts and production configuration", () => {
     const local = await agent.runAgentGenUi({ ...base, forceLlmRetry: true });
     expect(local).toMatchObject({ plannerSource: "local", llmCallsUsed: 0, fallbackNotice: { reason: "daily_budget_exceeded" } });
     const node = local.nextGraph.nodes.find(n => n.genUiApp)!;
-    const currentSpec = node.genUiApp!;
-    const input = currentSpec.inputs[0];
-    const patch = await patchPinnedGenUiSpecWithLlm({
-      prompt: "Shorten this label", currentSpec, pool: SOL_POOL, locale: "en", config,
+    const input = node.genUiApp!.inputs[0];
+    const patch = await agent.runAgentGenUi({
+      ...base, prompt: "Rename to My Savings", currentGraph: local.nextGraph, sessionId: local.sessionId,
       pinnedTarget: { nodeId: node.id, targetId: "input", kind: "input", inputKey: input.key, label: input.label },
     });
-    expect(patch).toMatchObject({ error: "daily_budget_exceeded", llmCallsUsed: 0 });
+    expect(patch).toMatchObject({ action: "update_genui", updatedNodeId: node.id, plannerSource: "local", llmCallsUsed: 0 });
+    expect(patch.nextGraph.nodes.find(n => n.id === node.id)?.genUiApp?.inputs[0]).toMatchObject({ key: input.key, label: "My Savings" });
     expect(provider.mock.calls.filter(([url]) => String(url).includes("chat/completions"))).toHaveLength(1);
   });
 

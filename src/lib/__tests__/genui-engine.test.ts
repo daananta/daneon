@@ -1,14 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   GenUiAppSpecSchema,
-  buildDcaLadderFallbackSpec,
   buildGenUiMarketContext,
-  buildLeverageLpCashflowFallbackSpec,
   evaluateGenUiApp,
   evaluateSafeFormula,
   formatGenUiValue,
   parseAndNormalizeGenUiAppSpec,
 } from "@/lib/genui-engine";
+import { compileStrategyIR, validateStrategyIR } from "@/lib/strategy-ir";
 import type { SolanaPool } from "@/lib/types";
 
 const SAMPLE_POOL: SolanaPool = {
@@ -224,7 +223,7 @@ describe("buildGenUiMarketContext & formatGenUiValue", () => {
   });
 });
 
-describe("evaluateGenUiApp & built-in fallback specs", () => {
+describe("evaluateGenUiApp", () => {
   it("re-evaluates computed vars inside scenario-table rows and chart sweeps", () => {
     const spec = parseAndNormalizeGenUiAppSpec({
       version: "1.0",
@@ -276,33 +275,24 @@ describe("evaluateGenUiApp & built-in fallback specs", () => {
     }
   });
 
-  it("evaluates Leverage LP Cashflow and DCA Ladder fallback specs cleanly and triggers danger alerts", () => {
+  it("evaluates a compiled DCA ladder without spending pending tranches", () => {
+    const ir = validateStrategyIR({
+      mode: "strategy", locale: "en", capital: { amount: 1000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30, shockRange: { minPct: -40, maxPct: 40 }, wantsBacktest90d: false, leverageAllowed: false,
+      legs: [{ id: "dca", kind: "dca", asset: "SOL", funding: { source: "wallet", weightPct: 100 },
+        tranches: [{ weightPct: 50, triggerDropPct: 0 }, { weightPct: 50, triggerDropPct: -15 }] }],
+    }).ir!;
+    const { spec } = compileStrategyIR(ir, {
+      pools: [SAMPLE_POOL], primaryPool: SAMPLE_POOL, risk: null, jupiter: null, volatility: null,
+    });
+    expect(GenUiAppSpecSchema.safeParse(spec).success).toBe(true);
     const ctx = buildGenUiMarketContext(SAMPLE_POOL);
-
-    const levSpec = buildLeverageLpCashflowFallbackSpec(SAMPLE_POOL);
-    expect(GenUiAppSpecSchema.safeParse(levSpec).success).toBe(true);
-    const levCalm = evaluateGenUiApp(levSpec, undefined, ctx);
-    expect(levCalm.formulaErrors).toEqual([]);
-    expect(levCalm.summaryKpis).toHaveLength(3);
-    expect(levCalm.activeDangerCount).toBe(0);
-    expect(levCalm.primaryPill?.tone).toBe("positive");
-
-    const levCrash = evaluateGenUiApp(levSpec, { leverage: 5, priceMovePct: -55 }, ctx);
-    expect(levCrash.formulaErrors).toEqual([]);
-    expect(levCrash.activeDangerCount).toBeGreaterThanOrEqual(1);
-    expect(levCrash.primaryPill?.tone).toBe("negative");
-
-    const dcaSpec = buildDcaLadderFallbackSpec(null);
-    expect(GenUiAppSpecSchema.safeParse(dcaSpec).success).toBe(true);
-    const dcaOk = evaluateGenUiApp(dcaSpec, undefined, buildGenUiMarketContext(null));
-    expect(dcaOk.formulaErrors).toEqual([]);
-    expect(dcaOk.summaryKpis).toHaveLength(3);
-    expect(dcaOk.activeDangerCount).toBe(0);
-
-    const dcaLoss = evaluateGenUiApp(dcaSpec, { targetPricePct: -40, maxDropPct: 10 }, ctx);
-    expect(dcaLoss.formulaErrors).toEqual([]);
-    expect(dcaLoss.activeDangerCount).toBe(1);
-    expect(dcaLoss.primaryPill?.label).toBe("Below Breakeven");
+    const calm = evaluateGenUiApp(spec, undefined, ctx);
+    expect(calm.formulaErrors).toEqual([]);
+    expect(calm.computed).toMatchObject({ dca_filledUsd: 500, dca_cashUsd: 500 });
+    const dip = evaluateGenUiApp(spec, { shockPct: -15 }, ctx);
+    expect(dip.formulaErrors).toEqual([]);
+    expect(dip.computed).toMatchObject({ dca_filledUsd: 1000, dca_cashUsd: 0 });
   });
 
   it("handles negative numbers, nested ternaries, and pct/safeDiv edge cases", () => {
@@ -433,15 +423,10 @@ describe("evaluateGenUiApp & built-in fallback specs", () => {
     expect(safeCtx.spotPrice).toBe(0);
     expect(safeCtx.usdToVnd).toBe(25_400);
 
-    const nullLev = evaluateGenUiApp(buildLeverageLpCashflowFallbackSpec(null), undefined, buildGenUiMarketContext(null));
-    expect(nullLev.formulaErrors).toEqual([]);
-    expect(nullLev.summaryKpis).toEqual([]);
-    expect(nullLev.widgets[0]).toMatchObject({ type: "alert", severity: "warning" });
+    expect(buildGenUiMarketContext(null).baseApr).toBeUndefined();
     for (const key of ["baseApr", "feeBps", "sigmaAnnual", "low30d", "high30d"]) expect(safeCtx[key]).toBeUndefined();
     const zeroFee = { ...SAMPLE_POOL, estimatedBaseApr: 0, feeTierBps: 0 };
-    const free = evaluateGenUiApp(buildLeverageLpCashflowFallbackSpec(zeroFee), {}, buildGenUiMarketContext(zeroFee));
-    expect(free.formulaErrors).toEqual([]);
-    expect(free.computed.grossFeesUsd).toBe(0);
+    expect(buildGenUiMarketContext(zeroFee)).toMatchObject({ baseApr: 0, feeBps: 0 });
 
     const minimalSpec = parseAndNormalizeGenUiAppSpec({
       badge: "Empty Inputs App",

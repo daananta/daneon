@@ -6,10 +6,8 @@ import { GET as details } from "@/app/api/terminal/pool-full/route";
 import { clearCoinGeckoCachesForTest, fetchPoolOhlcv90d, fetchSolanaPools } from "../coingecko";
 import { resetRateLimitStore } from "../rate-limit";
 import { SOL_MINT, USDC_MINT } from "../solana-assets";
-import { computeBasketBacktest, computeLpSimulation } from "../quant";
 import { computeClmmPositionValue, computeProPortfolioAnalytics, runMonteCarloSimulation } from "../quant-pro";
 import { computeVolatilityFromCandles } from "../genui/tools";
-import { currentBasketHistory } from "../quant-history";
 import { boundary, closedCandles, DAY_SEC, seriesError } from "../market-risk/closed-candles";
 import { marketSnapshot, refreshMarket } from "@/terminal/pool-snapshot";
 import { matchesPrefill, prepareUsdcBuy } from "@/terminal/swap-prefill";
@@ -117,9 +115,6 @@ it("drops the open day, matches gold by actual mint, keeps the same input series
   const upstream = inject(bars([4, 3, 2, 1, 0], [103, 100, 110, 99, 400]), bars(frames, [2000, 2200, 2000], gold));
   const history = await (await route({ mode: "history", goldWeightPct: 10 })).json();
   expect(history.candles.map((c: {close: number}) => c.close)).toEqual([103, 100, 110, 99]);
-  expect(currentBasketHistory(history, primary, true)).toBeTruthy();
-  expect(currentBasketHistory(history, { ...primary, baseMint: other }, true)).toBeNull();
-  expect(currentBasketHistory(history, primary, true, now + 86_400_000)).toBeNull();
   const res = await (await route({ goldWeightPct: 25 })).json();
   expect(res.alignedDays).toBe(3);
   expect(res.markets.gold.baseMint).toBe(gold);
@@ -239,25 +234,21 @@ it("preserves net value and fee participation under a change of token denominati
   const scenario = { capitalUsd: 10_000, rangeMinPct: -20, rangeMaxPct: 20 };
   const project = (spotPrice: number) => {
     const candles = dailyBars(Array(8).fill(spotPrice));
-    const pool = { ...primary, feeTierBps: 30, volume24hUsd: 200_000, reserveUsd: 1_000_000, priceUsd: spotPrice };
-    const lp = computeLpSimulation({ ...scenario, candles, pool });
     const simulation = runMonteCarloSimulation({ ...scenario, candles, spotPrice, feeAprPct: 36.5,
       paths: 100, horizonDays: 10 });
     expect(simulation).toMatchObject({ expectedFeesUsd: 100, expectedLpFinalUsd: 10100, expectedHodlNetUsd: 0,
       probStayInRangePct: 100, clippedSteps: 0 });
     expect(simulation.fanChart.every(p => p.p50 === spotPrice)).toBe(true);
-    expect(lp.inRangePct).toBe(100);
-    expect(lp.estFeeApr).toBe(21.9);
-    const atLimit = lp.payoffCurve.find(p => p.priceChangePct === 20)!;
-    expect(atLimit.feesIncludedUsd).toBe(atLimit.lpValueUsd);
     const marked = computeClmmPositionValue({ spotPrice, minPrice: 0.8 * spotPrice, maxPrice: 1.2 * spotPrice,
       capitalUsd: 10_000, targetPrice: 1.2 * spotPrice });
     expect(marked.lpValueUsd).toBeCloseTo(10_000 * (Math.sqrt(1.2) - Math.sqrt(0.8)) /
       (2 - Math.sqrt(0.8) - 1 / Math.sqrt(1.2)), 6);
-    return lp.payoffCurve.map(p => [p.lpValueUsd, p.ilPct, p.hodlValueUsd]);
+    return [marked.lpValueUsd, marked.ilPct, marked.hodlValueUsd];
   };
   const reference = project(1);
-  for (const spot of [1e-36, 1e-18, 1e15, 1e36]) expect(project(spot)).toEqual(reference);
+  for (const spot of [1e-36, 1e-18, 1e15, 1e36]) {
+    project(spot).forEach((value, i) => expect(value).toBeCloseTo(reference[i], 8));
+  }
 });
 
 it("does not accrue fees on the boundary and reports numerical clipping in the projection", async () => {
@@ -270,9 +261,8 @@ it("does not accrue fees on the boundary and reports numerical clipping in the p
   expect(projected.warning).toMatch(/truncated/);
   const highApr = await (await route({ feeTierBps: 30, reserveUsd: 100, volume24hUsd: 1000,
     rangeMinPct: -20, rangeMaxPct: 20 })).json();
-  const preview = computeLpSimulation({ pool: { ...primary, feeTierBps: 30, reserveUsd: 100, volume24hUsd: 1000 },
-    candles: [], capitalUsd: 10_000, rangeMinPct: -20, rangeMaxPct: 20 });
-  expect(highApr.feeAprUsedPct).toBe(preview.estFeeApr);
+  // Gross APR exceeds the 450% scenario cap. At ±20%, saturation gives 200 + 40 × 250 / 290.
+  expect(highApr.feeAprUsedPct).toBe(234.5);
   expect(highApr.feeAprUsedPct).toBeGreaterThan(230);
 });
 
@@ -284,9 +274,7 @@ it("rejects overflow, malformed dates and damaged candle responses without showi
   expect(await response.json()).toMatchObject({ code: "UNREPRESENTABLE_ESTIMATE" });
   const history = await (await route({ mode: "history" })).json();
   history.candles[1] = null;
-  expect(currentBasketHistory(history, primary, false)).toBeNull();
-  expect(computeBasketBacktest({ candles: dailyBars(values), activeWeightPct: 100, goldWeightPct: 0, usdcWeightPct: 0 }))
-    .toMatchObject({ available: false, basketReturnPct: null });
+  expect(seriesError(history.candles, through, DAY_SEC)).toBe("invalid-candle");
   expect(() => computeProPortfolioAnalytics({ alignedCloses: { A: [1, 1, 2] }, weights: { A: 100 },
     dates: ["2026-02-28", "2026-02-29", "2026-03-02"], capitalUsd: 100 })).toThrow(RangeError);
 });

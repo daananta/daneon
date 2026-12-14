@@ -63,7 +63,6 @@ export interface PanelRendererProps {
     updater: (prev: WhiteboardNodeItem) => WhiteboardNodeItem
   ) => void;
   onRemoveNode?: (nodeId: string) => void;
-  onBranchNode?: (nodeId: string) => void;
   onEvolveGenUi?: (nodeId: string) => void;
   onFocusNode?: (nodeId: string) => void;
   onOpenExecutionFlow?: (nodeId: string) => void;
@@ -93,6 +92,7 @@ export function PanelRenderer({
   allNodes,
   mode,
   onUpdateNode,
+  onRemoveNode,
   onEvolveGenUi,
   onFocusNode,
   onOpenExecutionFlow,
@@ -241,10 +241,7 @@ export function PanelRenderer({
       return (
         <QuantPanel
           node={node}
-          pool={resolvedPool}
-          mode={mode}
-          onUpdateNode={onUpdateNode}
-          headerActions={headerActions}
+          onClose={onRemoveNode ? () => onRemoveNode(node.id) : undefined}
         />
       );
   }

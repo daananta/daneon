@@ -9,7 +9,6 @@ import {
   type HistoricalGoldPoint,
 } from "@/lib/genui/historical-backtest";
 import { computeVolatilityFromCandles } from "@/lib/genui/tools";
-import { computeBasketBacktest, computeLpSimulation } from "@/lib/quant";
 import {
   alignMultiAssetCandles,
   computeClmmPositionValue,
@@ -17,7 +16,7 @@ import {
   runMonteCarloSimulation,
 } from "@/lib/quant-pro";
 import { SOL_MINT, USDC_MINT } from "@/lib/solana-onchain";
-import type { OhlcvCandle, SolanaPool } from "@/lib/types";
+import type { OhlcvCandle } from "@/lib/types";
 
 const BASE_TS = 1_730_000_000; // Unix seconds
 
@@ -84,32 +83,6 @@ const arbCandleSeries = fc
       candles: buildCandlesFromReturns(startPrice, rets, stepSec, withWicks, wickAmp),
     };
   });
-
-const SAMPLE_POOL: SolanaPool = {
-  address: "HJPjoWUrhoZzkNfRpHuieeFk9WcZWjwy6PBjZ81ngndJ",
-  name: "SOL / USDC",
-  baseSymbol: "SOL",
-  quoteSymbol: "USDC",
-  baseMint: SOL_MINT,
-  quoteMint: USDC_MINT,
-  dexId: "orca",
-  dexName: "Orca",
-  priceUsd: 150,
-  priceChange24h: 0,
-  volume24hUsd: 40_000_000,
-  reserveUsd: 15_000_000,
-  buys24h: 8_000,
-  sells24h: 7_500,
-  feeTierBps: 25,
-  estimatedBaseApr: 45,
-  fdvUsd: 50_000_000_000,
-  poolCreatedAt: "2024-01-01T00:00:00Z",
-  healthScore: 95,
-  healthLabel: "Strong",
-  isSolPaired: false,
-  geckoTerminalUrl: "https://www.geckoterminal.com/solana/pools/test",
-  jupiterSwapUrl: "https://jup.ag/swap/USDC-SOL",
-};
 
 // Recursive AST Expression Arbitrary for Zero-eval Formula Evaluator fuzzing
 const arbVarName = fc.constantFrom("a", "b", "c", "x", "y", "zero", "neg", "huge", "tiny");
@@ -350,7 +323,7 @@ describe("Layer 2 PBT — AST Engine, Historical Backtest & Quant Invariants", (
     );
   });
 
-  it("PBT-2.1c: < 3 candles NEVER synthesize fake sine-wave candles (evaluateHistoricalBacktest, computeBasketBacktest, fetchPoolOhlcv90d)", async () => {
+  it("PBT-2.1c: < 3 candles NEVER synthesize fake sine-wave candles (evaluateHistoricalBacktest, fetchPoolOhlcv90d)", async () => {
     fc.assert(
       fc.property(
         fc.array(
@@ -377,17 +350,6 @@ describe("Layer 2 PBT — AST Engine, Historical Backtest & Quant Invariants", (
             expect(bt.finalStrategyUsd).toBe(0);
           } else {
             expect(bt.points.length).toBe(2);
-          }
-
-          const basket = computeBasketBacktest({
-            candles: toOhlcvCandles(shortCandles),
-            activeWeightPct: 50,
-            goldWeightPct: 25,
-            usdcWeightPct: 25,
-          });
-          expect(basket.series.length).toBeLessThanOrEqual(shortCandles.length);
-          if (shortCandles.length < 2) {
-            expect(basket.series).toEqual([]);
           }
         },
       ),
@@ -587,7 +549,7 @@ describe("Layer 2 PBT — AST Engine, Historical Backtest & Quant Invariants", (
     );
   });
 
-  it("PBT-2.2c: computeClmmPositionValue & computeLpSimulation always satisfy IL <= 0 and finite non-negative valuations", () => {
+  it("PBT-2.2c: computeClmmPositionValue always satisfies IL <= 0 and finite non-negative valuations", () => {
     fc.assert(
       fc.property(
         arbPositivePrice,
@@ -613,21 +575,6 @@ describe("Layer 2 PBT — AST Engine, Historical Backtest & Quant Invariants", (
             expect(val.lpValueUsd).toBeGreaterThanOrEqual(0);
             expect(val.hodlValueUsd).toBeGreaterThanOrEqual(0);
             expect(val.ilPct).toBeLessThanOrEqual(0);
-          }
-
-          const sim = computeLpSimulation({
-            pool: { ...SAMPLE_POOL, priceUsd: spotPrice },
-            candles: [],
-            capitalUsd,
-            rangeMinPct: Math.round((lowMul - 1) * 100),
-            rangeMaxPct: Math.round((highMul - 1) * 100),
-          });
-          expect(sim.ilAtMinPct).toBeLessThanOrEqual(0);
-          expect(sim.ilAtMaxPct).toBeLessThanOrEqual(0);
-          for (const pt of sim.payoffCurve) {
-            expect(pt.ilPct).toBeLessThanOrEqual(0);
-            expect(Number.isFinite(pt.lpValueUsd)).toBe(true);
-            expect(pt.lpValueUsd).toBeGreaterThanOrEqual(0);
           }
         },
       ),

@@ -48,10 +48,8 @@ import { buildExecutionFlowFromGenUi } from "@/lib/execution-flow";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import { usePendingSwaps } from "./usePendingSwaps";
 import {
-  DOCK_LAYOUT_STORAGE_KEY,
   GRAPH_STORAGE_KEY,
   KNOWN_POOLS_STORAGE_KEY,
-  MAX_SAVED_WORKSPACES,
   WATCH_WALLET_STORAGE_KEY,
   safeLocalStorageSet,
   useWorkbenchStore,
@@ -60,12 +58,9 @@ import {
 import type {
   WhiteboardGraphState,
   WhiteboardNodeItem,
-  WhiteboardNodeKind,
-  WhiteboardNodeParams,
 } from "@/whiteboard/types";
 import {
   DEFAULT_NODE_PARAMS,
-  NODE_KIND_META,
   applyDagreLayout,
   createUniqueNodeId,
   getNodeDimensions,
@@ -81,7 +76,7 @@ import {
   RightSidebar,
   type WhiteboardPlanResponse,
 } from "./right/RightSidebar";
-import { DOCK_LAYOUT_V2_STORAGE_KEY } from "@/lib/storage-keys";
+import { DOCK_LAYOUT_V3_STORAGE_KEY, LEGACY_DOCK_LAYOUT_V2_KEY } from "@/lib/storage-keys";
 import type { DockviewWorkspaceHandle } from "./DockviewWorkspace";
 
 const DockviewWorkspace = dynamic(
@@ -133,9 +128,9 @@ class WorkbenchErrorBoundary extends Component<
   private handleRecover = () => {
     try {
       window.localStorage.removeItem(GRAPH_STORAGE_KEY);
-      window.localStorage.removeItem(DOCK_LAYOUT_STORAGE_KEY);
-      window.localStorage.removeItem(DOCK_LAYOUT_V2_STORAGE_KEY);
-      window.localStorage.removeItem("daneon_dock_layout_v3");
+      window.localStorage.removeItem("daneon_dock_layout_v1");
+      window.localStorage.removeItem(LEGACY_DOCK_LAYOUT_V2_KEY);
+      window.localStorage.removeItem(DOCK_LAYOUT_V3_STORAGE_KEY);
     } catch {
       // Ignore storage restriction
     }
@@ -169,7 +164,6 @@ class WorkbenchErrorBoundary extends Component<
 }
 
 export interface DaNeonWorkbenchProps {
-  initialTierLabel?: string;
   replay?: ReplayData | null;
 }
 
@@ -210,7 +204,6 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
   const queryClient = useQueryClient();
 
   // Shared Zustand Workbench Store
-  const setDockLayoutJson = useWorkbenchStore((s) => s.setDockLayoutJson);
   const graph = useWorkbenchStore((s) => s.graph);
   const setGraph = useWorkbenchStore((s) => s.setGraph);
   const updateNode = useWorkbenchStore((s) => s.updateNode);
@@ -1002,113 +995,13 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
     requestFocusNode(newId);
   }, [activePool, setGraph, requestFocusNode, t]);
 
-  const handleBranchFromNode = useCallback(
-    (sourceNodeId: string) => {
-      const curGraph = useWorkbenchStore.getState().graph;
-      const sourceNode = curGraph.nodes.find((n) => n.id === sourceNodeId);
-      if (!sourceNode) return;
-
-      const existingIds = curGraph.nodes.map((n) => n.id);
-      const existingEdgeIds = curGraph.edges.map((e) => e.id);
-      const branchNum =
-        curGraph.nodes.filter((n) => Boolean(n.branchLabel)).length + 1;
-      const branchTag = `What-If ${String.fromCharCode(64 + ((branchNum - 1) % 26) + 1)}`;
-
-      let nextKind: WhiteboardNodeKind = sourceNode.kind;
-      let nextParams: WhiteboardNodeParams = { ...sourceNode.params };
-      let nextTitle = `${sourceNode.title} (${branchTag})`;
-      let edgeLabel = branchTag;
-
-      if (sourceNode.kind === "pool-root") {
-        nextKind = "clmm-monte-carlo";
-        nextTitle = `${t("Mô phỏng LP", "LP Simulation")} (${branchTag})`;
-        edgeLabel = t("Phân tích LP", "LP Analysis");
-      } else if (sourceNode.kind === "clmm-monte-carlo") {
-        const isTight =
-          Math.abs(sourceNode.params.rangeMinPct) <= 12 &&
-          Math.abs(sourceNode.params.rangeMaxPct) <= 12;
-        nextParams = {
-          ...sourceNode.params,
-          rangeMinPct: isTight ? -25 : -8,
-          rangeMaxPct: isTight ? 25 : 8,
-        };
-        nextTitle = isTight
-          ? `${t("LP Biên Rộng", "Wide LP")} (±25%)`
-          : `${t("LP Biên Hẹp", "Tight LP")} (±8%)`;
-        edgeLabel = isTight ? "Wide ±25%" : "Tight ±8%";
-      } else if (sourceNode.kind === "stress-hedge") {
-        const nextShock = sourceNode.params.shockPct > -30 ? -40 : -15;
-        const nextHedge = sourceNode.params.hedgeShiftPct < 50 ? 60 : 25;
-        nextParams = {
-          ...sourceNode.params,
-          shockPct: nextShock,
-          hedgeShiftPct: nextHedge,
-        };
-        nextTitle = `${t("Phòng thủ", "Defense")} (${nextShock}% / ${nextHedge}%)`;
-        edgeLabel = `${nextShock}%`;
-      } else if (sourceNode.kind === "jupiter-routing") {
-        const nextCap = sourceNode.params.capitalUsd < 50_000 ? 100_000 : 10_000;
-        nextParams = { ...sourceNode.params, capitalUsd: nextCap };
-        nextTitle = `${t("Lệnh cá voi", "Whale Fill")} ($${nextCap.toLocaleString("en-US")})`;
-        edgeLabel = `$${nextCap.toLocaleString("en-US")}`;
-      } else {
-        const meta = NODE_KIND_META[sourceNode.kind];
-        nextTitle = `${meta?.defaultTitle ?? sourceNode.title} (${branchTag})`;
-      }
-
-      const newId = createUniqueNodeId("node_branch", existingIds);
-      const newEdgeId = createUniqueNodeId("edge_branch", existingEdgeIds);
-      const branchedNode: WhiteboardNodeItem = {
-        id: newId,
-        kind: nextKind,
-        title: nextTitle,
-        branchLabel: branchTag,
-        poolAddress: sourceNode.poolAddress || activePoolAddress,
-        collapsed: false,
-        expanded: true,
-        params: nextParams,
-        ...(sourceNode.customCalc ? { customCalc: sourceNode.customCalc } : {}),
-        ...(sourceNode.genUiApp ? { genUiApp: sourceNode.genUiApp } : {}),
-        ...(sourceNode.genUiValues
-          ? { genUiValues: { ...sourceNode.genUiValues } }
-          : {}),
-        ...(sourceNode.compareConfig
-          ? { compareConfig: { ...sourceNode.compareConfig } }
-          : {}),
-        ...(sourceNode.whaleConfig
-          ? { whaleConfig: { ...sourceNode.whaleConfig } }
-          : {}),
-      };
-
-      const laidOut = applyDagreLayout(
-        {
-          nodes: [...curGraph.nodes, branchedNode],
-          edges: [
-            ...curGraph.edges,
-            {
-              id: newEdgeId,
-              source: sourceNode.id,
-              target: newId,
-              label: edgeLabel,
-            },
-          ],
-        },
-        "LR"
-      );
-      setGraph(laidOut);
-      requestFocusNode(newId);
-    },
-    [activePoolAddress, setGraph, requestFocusNode, t]
-  );
-
   // Named Workspaces via /save & /load slash commands
   const handleSaveWorkspace = useCallback(
     (name: string) => {
       const cleanName = name.trim();
       if (!cleanName) return;
       const curState = useWorkbenchStore.getState();
-      const liveDock =
-        dockHandleRef.current?.getLayoutJson() ?? curState.dockLayoutJson ?? null;
+      const liveDock = dockHandleRef.current?.getLayoutJson() ?? null;
 
       const existing = curState.savedWorkspaces.find(
         (w) => w.name.toLowerCase() === cleanName.toLowerCase()
@@ -1129,7 +1022,7 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
         ...curState.savedWorkspaces.filter(
           (w) => w.name.toLowerCase() !== cleanName.toLowerCase()
         ),
-      ].slice(0, MAX_SAVED_WORKSPACES);
+      ];
 
       setSavedWorkspaces(nextList);
       setActiveWorkspaceName(cleanName);
@@ -1145,22 +1038,18 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
       if (ws.activePoolAddress) {
         setActivePoolAddress(ws.activePoolAddress);
       }
-      if (ws.dockLayout !== undefined) {
-        setDockLayoutJson(ws.dockLayout ?? null);
-        dockHandleRef.current?.applyLayoutJson(ws.dockLayout ?? null);
-      }
       const focusTarget =
         ws.graph.nodes.find((n) => n.expanded && !n.collapsed) ?? ws.graph.nodes[0];
       if (focusTarget) {
         requestFocusNode(focusTarget.id);
       }
+      dockHandleRef.current?.applyLayoutJson(ws.dockLayout);
       toast.success(`${tk("workspaceLoaded")}: ${ws.name}`);
     },
     [
       setGraph,
       setActiveWorkspaceName,
       setActivePoolAddress,
-      setDockLayoutJson,
       requestFocusNode,
       tk,
     ]
@@ -1173,7 +1062,6 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
         setActiveWorkspaceName("");
         setQuickAskInput("");
         setQuickAskFocused(false);
-        setDockLayoutJson(null);
         handleChangeGraph({ nodes: [], edges: [] });
         dockHandleRef.current?.resetLayout();
         const msg = t(
@@ -1340,7 +1228,6 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
     },
     [
       setActiveWorkspaceName,
-      setDockLayoutJson,
       handleChangeGraph,
       handleSaveWorkspace,
       handleLoadWorkspace,
@@ -1762,10 +1649,7 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
         return { ...n, poolAddress: n.poolAddress || fallbackAddr };
       });
 
-      const targetNewTabId =
-        pendingAiNodeIdRef.current ??
-        curState.graph.nodes.find((n) => n.kind === "new-tab")?.id ??
-        null;
+      const targetNewTabId = pendingAiNodeIdRef.current;
       pendingAiNodeIdRef.current = null;
       setPendingAiNodeId(null);
 
@@ -1839,18 +1723,14 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
         focusTargetId = targetNewTabId;
       }
 
-      // Always preserve open Portfolio tabs unless explicitly replaced by another portfolio node
-      const existingPortfolioNodes = curState.graph.nodes.filter(
-        (n) => n.kind === "portfolio"
-      );
+      // plannerContext omits launcher and portfolio tabs. A targeted edit may reuse one launcher ID.
       const finalIdSet = new Set(finalNodes.map((n) => n.id));
       const hasPortfolioInFinal = finalNodes.some((n) => n.kind === "portfolio");
-      if (!hasPortfolioInFinal && existingPortfolioNodes.length > 0) {
-        finalNodes = [
-          ...finalNodes,
-          ...existingPortfolioNodes.filter((n) => !finalIdSet.has(n.id)),
-        ];
-      }
+      const localTabs = curState.graph.nodes.filter(
+        (n) => !finalIdSet.has(n.id) &&
+          (n.kind === "new-tab" || (n.kind === "portfolio" && !hasPortfolioInFinal))
+      );
+      if (localTabs.length) finalNodes = [...finalNodes, ...localTabs];
 
       // A scoped edit only replaces the simulation, preserving other tabs, edges and panel positions.
       if (result.action === "update_genui" && result.updatedNodeId) {
@@ -2269,7 +2149,6 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
               activePool={activePool}
               activePoolAddress={activePool?.address ?? activePoolAddress}
               focusNodeRequest={focusNodeRequest}
-              onLayoutChange={setDockLayoutJson}
               onCreateNewTab={handleCreateNewTab}
               onEnsureNewTab={handleEnsureNewTab}
               onTransformNewTabToPool={handleTransformNewTabToPool}
@@ -2280,12 +2159,8 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
               onApplyAmountToSwap={handleApplyAmountToSwap}
               pendingAiNodeId={pendingAiNodeId}
               aiRunning={aiRunning}
-              onRunSlashCommand={(cmd) => {
-                handleRunSlashCommand(cmd);
-              }}
               onUpdateNode={updateNode}
               onRemoveNode={removeNode}
-              onBranchNode={handleBranchFromNode}
               onEvolveGenUi={handleEvolveGenUi}
               onPatchGenUiSpec={handlePatchGenUiSpec}
               onSubmitPinnedEdit={handleSubmitPinnedEdit}

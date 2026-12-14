@@ -4,17 +4,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { buildExecutionFlowFromGenUi } from "@/lib/execution-flow";
 import {
-  buildDcaLadderFallbackSpec,
   buildGenUiMarketContext,
-  buildLeverageLpCashflowFallbackSpec,
   evaluateGenUiApp,
   parseAndNormalizeGenUiAppSpec,
 } from "@/lib/genui-engine";
 import { evaluateHistoricalBacktest } from "@/lib/genui/historical-backtest";
 import { buildWalletSurgerySpec } from "@/lib/genui/presets/wallet-surgery";
-import { AgentToolRunner, executeToolCall } from "@/lib/genui/tools";
+import { AgentToolRunner } from "@/lib/genui/tools";
 import { verifyGenUiSpecMath } from "@/lib/harness/math-verifier";
-import { computeQuantMath } from "@/lib/harness/quant-calculator";
 import {
   humanizeFormulaVariableName,
   sanitizeInspectPatchSummary,
@@ -30,7 +27,7 @@ import {
   buildWalletSurgeryPrompt,
   type SolanaWalletPortfolio,
 } from "@/lib/solana-wallet-client";
-import { compileStrategyIR, validateStrategyIR } from "@/lib/strategy-ir";
+import { buildStarterFallbackIR, compileStrategyIR, validateStrategyIR } from "@/lib/strategy-ir";
 import { detectStructuralInvalidAddress } from "@/lib/strategy-ir/starter-fallback";
 import type { WalletSurgeryReport } from "@/lib/solana-wallet-surgery";
 import type { SolanaPool } from "@/lib/types";
@@ -80,64 +77,21 @@ describe("Polish & Regression Suite (Live Infrastructure + StrategyIR)", () => {
     vi.restoreAllMocks();
   });
 
-  describe("Leverage fallback math & underwater liquidation guard", () => {
-    it("guards netEquityUsd >= 0 (never < -100% ROI), low-APR floor, and high-LTV underwater liquidationPrice", () => {
-      const spec = buildLeverageLpCashflowFallbackSpec(SOL_POOL, false);
-      const audit = verifyGenUiSpecMath(spec, SOL_POOL);
-      expect(audit.verified).toBe(true);
-
-      const ctx = buildGenUiMarketContext(SOL_POOL);
-      const crash5x = evaluateGenUiApp(
-        spec,
-        { equityUsd: 5_000, leverage: 5, rangePct: 20, borrowAprPct: 10, priceMovePct: -60, holdDays: 30 },
-        ctx,
-      );
-      expect(crash5x.computed.netEquityUsd).toBeGreaterThanOrEqual(0);
-      expect(crash5x.computed.netRoiPct).toBeGreaterThanOrEqual(-100);
-
-      const spot5x = evaluateGenUiApp(
-        spec,
-        { equityUsd: 5_000, leverage: 5, rangePct: 20, borrowAprPct: 10, priceMovePct: 0, holdDays: 30 },
-        ctx,
-      );
-      expect(spot5x.computed.healthFactor).toBeLessThan(1);
-      expect(spot5x.computed.liquidationPrice).toBeGreaterThan(SOL_POOL.priceUsd);
-
-      const spot4x = evaluateGenUiApp(
-        spec,
-        { equityUsd: 5_000, leverage: 4, rangePct: 20, borrowAprPct: 10, priceMovePct: 0, holdDays: 30 },
-        ctx,
-      );
-      const liqPrice4x = spot4x.computed.liquidationPrice;
-      const shockToLiqPct = ((liqPrice4x - SOL_POOL.priceUsd) / SOL_POOL.priceUsd) * 100;
-      const atLiq4x = evaluateGenUiApp(
-        spec,
-        { equityUsd: 5_000, leverage: 4, rangePct: 20, borrowAprPct: 10, priceMovePct: shockToLiqPct, holdDays: 30 },
-        ctx,
-      );
-      expect(atLiq4x.computed.healthFactor).toBeCloseTo(1.0, 2);
-
-      // Low pool APR (2%) is NOT artificially floored at 12%
-      const evLowApr = evaluateGenUiApp(spec, {}, { spotPrice: 150, baseApr: 2 });
-      expect(evLowApr.computed.refBaseApr).toBeCloseTo(2, 4);
-
-      // High LTV underwater at ALL prices triggers danger alert & sentinel liq price
-      const evUnderwater = evaluateGenUiApp(
-        spec,
-        { leverage: 5, borrowAprPct: 40, holdDays: 180, rangePct: 20, priceMovePct: 0 },
-        { spotPrice: 150, baseApr: 40 },
-      );
-      expect(evUnderwater.computed.healthFactor).toBeLessThan(1);
-      expect(evUnderwater.computed.isUnderwaterAtAllPrices).toBe(1);
-      expect(evUnderwater.computed.liquidationPrice).toBeGreaterThanOrEqual(150 * 10);
-      const dangerAlert = evUnderwater.widgets.find(
-        (w) => w.type === "alert" && w.severity === "danger",
-      );
-      expect(dangerAlert?.type === "alert" && dangerAlert.active).toBe(true);
-    });
+  it("changes the Kamino danger state across the compiled liquidation price", () => {
+    const ir = buildStarterFallbackIR("100 SOL Jito Kamino 60% LTV Orca LP", "en");
+    const { spec } = compileStrategyIR(ir, solAuditFixture(SOL_POOL, 500).evidence);
+    expect(verifyGenUiSpecMath(spec, SOL_POOL).verified).toBe(true);
+    const ctx = buildGenUiMarketContext(SOL_POOL);
+    const atSpot = evaluateGenUiApp(spec, {}, ctx);
+    expect(atSpot.activeDangerCount).toBe(0);
+    const shockPct = (atSpot.computed.borrow_kamino_liq / SOL_POOL.priceUsd - 1) * 100;
+    const atLiquidation = evaluateGenUiApp(spec, { shockPct }, ctx);
+    expect(atLiquidation.computed.borrow_kamino_hf).toBeCloseTo(1, 2);
+    expect(atLiquidation.activeDangerCount).toBeGreaterThan(0);
+    expect(atLiquidation.primaryPill?.tone).toBe("negative");
   });
 
-  describe("Sub-cent token precision in 90d backtest & quant calculator", () => {
+  describe("Sub-cent token precision in 90d backtest", () => {
     it("preserves 4 sig figs for sub-cent BONK prices in evaluateHistoricalBacktest (never $0.00)", () => {
       const bonkCandles = [
         { t: 1700000000, d: "Day 1", c: 0.00001885, h: 0.0000192, l: 0.0000184 },
@@ -162,54 +116,16 @@ describe("Polish & Regression Suite (Live Infrastructure + StrategyIR)", () => {
       expect(bt.upperBoundPrice).toBeGreaterThan(bt.lowerBoundPrice!);
       expect(bt.upperBoundPrice).toBeCloseTo(0.00001885 * 1.2, 7);
     });
-
-    it("preserves sub-cent BONK precision in computeQuantMath and normalizes positive rangeMinPct", () => {
-      const bonkLp = computeQuantMath({
-        mode: "clmm_lp",
-        capitalUsd: 1_000,
-        spotPrice: 0.00001885,
-        rangeMinPct: 20,
-        rangeMaxPct: 20,
-        baseAprPct: 50,
-        horizonDays: 30,
-      });
-      expect(bonkLp.metrics.spotPrice).toBeCloseTo(0.00001885, 8);
-      expect(bonkLp.metrics.lowerPrice).toBeCloseTo(0.00001885 * 0.8, 7);
-      expect(bonkLp.metrics.upperPrice).toBeCloseTo(0.00001885 * 1.2, 7);
-      expect(bonkLp.metrics.lowerPrice).toBeLessThan(bonkLp.metrics.spotPrice);
-      expect(bonkLp.summary).not.toContain("[0..0]");
-      expect(bonkLp.summary).toContain("0.00001508");
-
-      const splitPos = computeQuantMath({
-        mode: "spot_lp_split",
-        capitalUsd: 5_000,
-        spotPrice: 150,
-        spotWeightPct: 50,
-        rangeMinPct: 20,
-        rangeMaxPct: 20,
-      });
-      const splitNeg = computeQuantMath({
-        mode: "spot_lp_split",
-        capitalUsd: 5_000,
-        spotPrice: 150,
-        spotWeightPct: 50,
-        rangeMinPct: -20,
-        rangeMaxPct: 20,
-      });
-      expect(splitPos.metrics.combinedSlPnlUsd).toBeCloseTo(
-        splitNeg.metrics.combinedSlPnlUsd,
-        2,
-      );
-    });
   });
 
   describe("EN/VI leaks, structural address guard, tool validation & paper micro-buys", () => {
     it("eliminates Vietnamese leaks in EN mode and strips slop phrases across builders", () => {
-      const enDca = buildDcaLadderFallbackSpec(SOL_POOL, false);
-      expect(JSON.stringify(enDca)).not.toContain("PnL (VND)");
-
-      const viDca = buildDcaLadderFallbackSpec(SOL_POOL, true);
-      expect(JSON.stringify(viDca)).toContain("PnL (VND)");
+      const chain = buildStarterFallbackIR("100 SOL Jito Kamino 40% LTV Orca LP", "en");
+      const { evidence } = solAuditFixture(SOL_POOL, 500);
+      const shockLabel = (locale: "en" | "vi") =>
+        compileStrategyIR(chain, evidence, { targetLocale: locale }).spec.inputs.find(input => input.key === "shockPct")?.label;
+      expect(shockLabel("en")).toBe("SOL Price Shock (%)");
+      expect(shockLabel("vi")).toBe("Biến động giá SOL (%)");
 
       const fallbackParsed = parseAndNormalizeGenUiAppSpec({
         inputs: [{ key: "x", label: "X", kind: "slider", min: 1, max: 10, defaultValue: 5 }],
@@ -293,31 +209,11 @@ describe("Polish & Regression Suite (Live Infrastructure + StrategyIR)", () => {
       expect(detectStructuralInvalidAddress("check bonk_solana_pool")).toBeNull();
     });
 
-    it("rejects invalid LLM-supplied pubkeys before RPC calls and avoids CoinGecko Pro label without API key", async () => {
+    it("avoids CoinGecko Pro label without API key", async () => {
       const prevCgKey = process.env.COINGECKO_API_KEY;
       delete process.env.COINGECKO_API_KEY;
       try {
         const runner = new AgentToolRunner(undefined, "test_pubkeys", "en");
-        const badMintRes = await executeToolCall(runner, {
-          id: "tc_1",
-          type: "function",
-          function: {
-            name: "inspect_token_and_onchain_risk",
-            arguments: JSON.stringify({ mint: "not-a-valid-pubkey", poolAddress: "bad" }),
-          },
-        });
-        expect(badMintRes.error).toMatch(/Invalid Solana mint/i);
-
-        const badWalletRes = await executeToolCall(runner, {
-          id: "tc_2",
-          type: "function",
-          function: {
-            name: "audit_wallet_surgery",
-            arguments: JSON.stringify({ address: "0x1234567890abcdef1234567890abcdef12345678" }),
-          },
-        });
-        expect(badWalletRes.error).toMatch(/Invalid Solana wallet address/i);
-
         vi.spyOn(globalThis, "fetch").mockResolvedValue(
           new Response(JSON.stringify({ data: [], included: [] }), { status: 200 }),
         );
@@ -515,13 +411,9 @@ describe("Polish & Regression Suite (Live Infrastructure + StrategyIR)", () => {
         path.resolve(process.cwd(), "src/panels/quant/QuantPanel.tsx"),
         "utf8",
       );
-      expect(quantSrc).toContain("safety-xray-onchain-audit");
-      expect(quantSrc).toContain("Mint Authority");
-      expect(quantSrc).toContain("Freeze Authority");
-      expect(quantSrc).toContain("Token-2022 Extensions");
-      expect(quantSrc).toContain("Top-10 Holders");
-      expect(quantSrc).toContain("/api/solana-intel");
-      expect(quantSrc).toContain("/api/jupiter-quote");
+      expect(quantSrc).toContain("Legacy panel retired");
+      expect(quantSrc).toContain("Bảng này đã ngừng hoạt động");
+      expect(quantSrc).not.toContain("/api/");
     });
   });
 });

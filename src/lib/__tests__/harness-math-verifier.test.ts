@@ -1,8 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  buildDcaLadderFallbackSpec,
   buildGenUiMarketContext,
-  buildLeverageLpCashflowFallbackSpec,
   evaluateGenUiApp,
   evaluateSafeFormula,
   parseAndNormalizeGenUiAppSpec,
@@ -17,7 +15,7 @@ import {
   verifyAndAttachMathAudit,
   verifyGenUiSpecMath,
 } from "@/lib/harness/math-verifier";
-import { computeQuantMath } from "@/lib/harness/quant-calculator";
+import { computeClmmBaseWeight, computeClmmSmoothEffectiveApr } from "@/lib/math/clmm-apr";
 import {
   MAX_SESSIONS,
   SESSION_TTL_MS,
@@ -29,7 +27,7 @@ import {
   recordSessionCalculation,
   recordSessionEvidence,
 } from "@/lib/harness/session-store";
-import { compileStrategyIR, validateStrategyIR } from "@/lib/strategy-ir";
+import { buildStarterFallbackIR, compileStrategyIR, validateStrategyIR } from "@/lib/strategy-ir";
 import type { SolanaPool } from "@/lib/types";
 
 const MOCK_SOL_POOL: SolanaPool = {
@@ -93,144 +91,43 @@ function makeBaseSpec(overrides: Partial<GenUiAppSpec>): GenUiAppSpec {
   };
 }
 
-describe("computeQuantMath deterministic financial models", () => {
-  it("computes exact two-sided clmm_lp efficiency, smooth monotonic APR, full-range 2x IL, concentrated IL, and shock scenarios", () => {
-    const res = computeQuantMath({
-      mode: "clmm_lp",
-      capitalUsd: 10_000,
-      spotPrice: 100,
-      lowerPrice: 81,
-      upperPrice: 121,
-      baseAprPct: 20,
-      horizonDays: 365,
-      shocksPct: [-30, 0, 40],
-    });
-    const expectedConc = 2 / (2 - Math.sqrt(0.81) - Math.sqrt(100 / 121));
-    expect(res.metrics.capitalEfficiency).toBeCloseTo(expectedConc, 3);
-    expect(res.metrics.effectiveAprPct).toBeGreaterThan(15);
-    expect(res.metrics.effectiveAprPct).toBeLessThan(260);
-    expect(res.metrics.projectedFeesUsd).toBeCloseTo(
-      10_000 * (res.metrics.effectiveAprPct / 100),
-      0,
-    );
-    expect(res.metrics.fullRangeIlAt2xPct).toBeCloseTo(-5.72, 2);
-    expect(res.metrics.ilAt2xPct).toBeLessThan(res.metrics.fullRangeIlAt2xPct);
-    expect(res.scenarios).toHaveLength(3);
-    expect(res.scenarios![1].ilPct).toBe(0);
-    expect(res.scenarios![1].inRange).toBe(true);
+describe("CLMM range and APR math", () => {
+  const inputs = { spotPrice: 100, lowerPrice: 80, upperPrice: 120, baseAprPct: 45 };
 
-    const highAprSweep = [10, 15, 30, 50].map((r) =>
-      computeQuantMath({
-        mode: "clmm_lp",
-        capitalUsd: 5_000,
-        spotPrice: 55,
-        rangeMinPct: -r,
-        rangeMaxPct: r,
-        baseAprPct: 450,
-        horizonDays: 30,
-      }),
-    );
-    for (let i = 0; i < highAprSweep.length - 1; i += 1) {
-      expect(highAprSweep[i].metrics.effectiveAprPct).toBeGreaterThan(
-        highAprSweep[i + 1].metrics.effectiveAprPct,
-      );
-      expect(highAprSweep[i].metrics.projectedFeesUsd).toBeGreaterThan(
-        highAprSweep[i + 1].metrics.projectedFeesUsd,
-      );
-      expect(highAprSweep[i].metrics.effectiveAprPct).toBeLessThan(260);
+  it("preserves the ±20% anchor and base share across token denominations", () => {
+    for (const spotPrice of [0.00001885, 100, 1e15]) {
+      const result = computeClmmSmoothEffectiveApr({
+        ...inputs, spotPrice, lowerPrice: spotPrice * 0.8, upperPrice: spotPrice * 1.2,
+      });
+      expect(result.relativeMultiplier).toBeCloseTo(1, 12);
+      expect(result.effectiveAprPct).toBeCloseTo(45, 10);
     }
+    expect(computeClmmBaseWeight(-20, 20)).toBe(computeClmmBaseWeight(20, 20));
+    expect(computeClmmBaseWeight(20, 20)).toBeCloseTo((1 - 1 / Math.sqrt(1.2)) /
+      (2 - Math.sqrt(0.8) - 1 / Math.sqrt(1.2)), 12);
   });
 
-  it("computes exact borrow_liquidation Health Factor, Liquidation Price, buffer, and carry", () => {
-    const res = computeQuantMath({
-      mode: "borrow_liquidation",
-      collateralQty: 80,
-      collateralPriceUsd: 150,
-      debtUsd: 3_000,
-      liquidationThreshold: 0.8,
-      borrowAprPct: 12,
-      yieldAprPct: 40,
-      monthlyWithdrawalUsd: 200,
-      horizonDays: 90,
-      usdToVnd: 25_400,
-    });
-    expect(res.metrics.collateralUsd).toBe(12_000);
-    expect(res.metrics.ltvPct).toBe(25);
-    expect(res.metrics.healthFactor).toBeCloseTo(3.2, 4);
-    expect(res.metrics.liquidationPriceUsd).toBeCloseTo(46.875, 4);
-    expect(res.metrics.safetyDropBufferPct).toBeCloseTo(68.75, 2);
-    expect(res.metrics.netCarryUsd).toBeCloseTo(295.89 - 88.77 - 600, 1);
-    expect(Math.abs(res.metrics.netCarryVnd - res.metrics.netCarryUsd * 25_400)).toBeLessThan(200);
+  it("bounds concentration and saturates smoothly as the range narrows", () => {
+    const sweep = [50, 30, 15, 10, 0.01].map(range => computeClmmSmoothEffectiveApr({
+      ...inputs, lowerPrice: 100 - range, upperPrice: 100 + range, baseAprPct: 450,
+    }));
+    expect(sweep.at(-1)?.rawConcentration).toBe(50);
+    for (let i = 1; i < sweep.length; i++) {
+      expect(sweep[i].effectiveAprPct).toBeGreaterThan(sweep[i - 1].effectiveAprPct);
+      expect(sweep[i].effectiveAprPct).toBeLessThan(260);
+    }
+    expect(computeClmmSmoothEffectiveApr({ ...inputs, baseAprPct: 0 }).effectiveAprPct).toBe(0);
   });
 
-  it("computes exact dca_vs_savings share accumulation and 6% monthly compounding savings", () => {
-    const res = computeQuantMath({
-      mode: "dca_vs_savings",
-      monthlyContributionUsd: 1_000,
-      savingsAprPct: 6,
-      priceTrajectory: [100, 50, 100, 200],
-    });
-    expect(res.metrics.totalInvestedUsd).toBe(4_000);
-    expect(res.metrics.totalShares).toBeCloseTo(45, 4);
-    expect(res.metrics.averageEntryPriceUsd).toBeCloseTo(88.8889, 3);
-    expect(res.metrics.dcaFinalValueUsd).toBe(9_000);
-    expect(res.metrics.dcaRoiPct).toBe(125);
-    expect(res.metrics.savingsLumpSumFinalUsd).toBeCloseTo(4000 * Math.pow(1.005, 4), 2);
-    const expectedRecurring =
-      1000 * (Math.pow(1.005, 4) + Math.pow(1.005, 3) + Math.pow(1.005, 2) + 1.005);
-    expect(res.metrics.savingsRecurringFinalUsd).toBeCloseTo(expectedRecurring, 2);
-  });
-
-  it("computes exact spot_lp_split and rwa_yield closed-form metrics", () => {
-    const split = computeQuantMath({
-      mode: "spot_lp_split",
-      capitalUsd: 10_000,
-      spotWeightPct: 60,
-      spotPrice: 100,
-      tpPct: 30,
-      slPct: -20,
-      lpAprPct: 45,
-      horizonDays: 365,
-    });
-    expect(split.metrics.spotCapitalUsd).toBe(6_000);
-    expect(split.metrics.lpCapitalUsd).toBe(4_000);
-    expect(split.metrics.lpFeesUsd).toBe(1_800);
-    expect(split.metrics.combinedTpPnlUsd).toBeCloseTo(
-      7800 + 4000 * Math.sqrt(1.3) + 1800 - 10_000,
-      1,
-    );
-
-    const rwa = computeQuantMath({
-      mode: "rwa_yield",
-      capitalUsd: 20_000,
-      rwaWeightPct: 50,
-      goldWeightPct: 30,
-      usdcWeightPct: 20,
-      rwaApyPct: 5.2,
-      goldApyPct: 0,
-      usdcApyPct: 4.5,
-      equityShockPct: -25,
-      goldBetaDuringCrash: 0.15,
-    });
-    expect(rwa.metrics.blendedApyPct).toBeCloseTo(3.5, 2);
-    expect(rwa.metrics.annualYieldUsd).toBeCloseTo(700, 2);
-    expect(rwa.metrics.stressReturnPct).toBeCloseTo(-13.62, 2);
-    expect(rwa.metrics.drawdownSavedUsd).toBeCloseTo(2_275, 1);
-
-    const rwaDefault = computeQuantMath({
-      mode: "rwa_yield",
-      capitalUsd: 10_000,
-      rwaWeightPct: 0,
-      goldWeightPct: 100,
-      usdcWeightPct: 0,
-      equityShockPct: -30,
-    });
-    expect(rwaDefault.metrics.stressReturnPct).toBeCloseTo(-3.0, 2);
-  });
+  it.each([{ spotPrice: 0 }, { lowerPrice: NaN }, { upperPrice: 80 }, { baseAprPct: -1 }])(
+    "rejects invalid fee inputs %j", invalid => {
+      expect(() => computeClmmSmoothEffectiveApr({ ...inputs, ...invalid })).toThrow(RangeError);
+    },
+  );
 });
 
 describe("verifyGenUiSpecMath physical AST & boundary verifier (0 regex)", () => {
-  it("passes 5/5 checks on clean custom specs and built-in fallback specs", () => {
+  it("passes 5/5 checks on clean custom specs and compiled strategies", () => {
     const cleanAudit = verifyGenUiSpecMath(makeBaseSpec({}), MOCK_SOL_POOL);
     expect(cleanAudit.verified).toBe(true);
     expect(cleanAudit.checksPassed).toBe(5);
@@ -239,10 +136,8 @@ describe("verifyGenUiSpecMath physical AST & boundary verifier (0 regex)", () =>
     expect(cleanAudit.boundaryPointsTested).toBeGreaterThanOrEqual(7);
     expect(cleanAudit.engine).toBe("ast-boundary-verifier-v1");
 
-    for (const spec of [
-      buildLeverageLpCashflowFallbackSpec(MOCK_SOL_POOL),
-      buildDcaLadderFallbackSpec(MOCK_SOL_POOL),
-    ]) {
+    for (const prompt of ["Stake 10 SOL via Jito", "100 SOL Jito Kamino Orca LP"]) {
+      const { spec } = compileStrategyIR(buildStarterFallbackIR(prompt, "en"), MOCK_EVIDENCE);
       const attached = verifyAndAttachMathAudit(spec, MOCK_SOL_POOL);
       expect(
         attached.mathAudit?.verified,

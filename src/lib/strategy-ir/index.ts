@@ -13,7 +13,6 @@ export { resolveAssetPriceUsd, stripTrailingSlashes } from "./formula-helpers";
 export { fetchEvidenceForStrategyIR } from "./evidence-fetcher";
 export {
   translatePromptToStrategyIR,
-  patchPinnedGenUiSpecWithLlm,
   type LlmConfig,
   type TranslateToIRResult,
 } from "./llm-translator";

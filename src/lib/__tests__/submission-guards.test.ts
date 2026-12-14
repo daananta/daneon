@@ -9,7 +9,7 @@ import { computePaperPortfolioStats, createInitialPaperWallet, depositDemoSol } 
 import { fetchJupiterDirectSwapQuote, SOL_MINT, USDC_MINT, type JupiterLiveQuote } from "../solana-onchain";
 import { honorsMinimum, matchesExactIn, roundTrip } from "../swap-intent";
 import { readSwapReceipt } from "../swap-receipt";
-import { computeExecutionQuality } from "../quant";
+import { computeSinglePoolImpactPct, modeledOrderCapUsd } from "../pretrade-risk";
 import { evaluateHistoricalBacktest } from "../genui/historical-backtest";
 import { computeVolatilityFromCandles } from "../genui/tools";
 import { compileStrategyIR } from "../strategy-ir";
@@ -221,10 +221,7 @@ describe("Economic evidence", () => {
     expect(() => computeVolatilityFromCandles("pool", 100, [], "fallback")).toThrow(/observed/);
   });
   it("does not assume a minimum $2,500 depth for a dead pool", () => {
-    const result = computeExecutionQuality({ ...SOL_POOL, reserveUsd: 0 }, 5);
-    expect(result.maxSafeOrder1PctUsd).toBe(0);
-    expect(result.estimatedSlippagePct).toBeNull();
-    expect(result.recommendedSplits).toBeNull();
-    expect(result.verdict).toBe("High Slippage Risk");
+    expect(modeledOrderCapUsd(0, 25)).toBe(0);
+    expect(computeSinglePoolImpactPct(5, 0, 25)).toBe(99.99);
   });
 });

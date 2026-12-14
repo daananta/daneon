@@ -25,7 +25,7 @@ export type CoingeckoModeLabel =
   | "CoinGecko API"
   | "Offline snapshot";
 
-export const MAX_SAVED_WORKSPACES = 10;
+export const MAX_SAVED_WORKSPACES = 20;
 
 export interface SavedWorkspaceRecord {
   id?: string;
@@ -33,7 +33,7 @@ export interface SavedWorkspaceRecord {
   savedAt: string;
   graph: WhiteboardGraphState;
   activePoolAddress: string;
-  dockLayout?: Record<string, unknown> | null;
+  dockLayout: Record<string, unknown> | null;
 }
 
 export interface FocusNodeRequest {
@@ -76,7 +76,6 @@ export interface LiveTradeRecord {
   timestamp: string;
 }
 
-export const DOCK_LAYOUT_STORAGE_KEY = "daneon_dock_layout_v1";
 export const GRAPH_STORAGE_KEY = "daneon_whiteboard_graph_v2";
 export const WATCHLIST_STORAGE_KEY = "daneon_watchlist_v1";
 export const WORKSPACES_STORAGE_KEY = "daneon_workspaces_v1";
@@ -90,7 +89,6 @@ export const LIVE_TRADES_STORAGE_KEY = "daneon_live_trades_v1";
 const EMPTY_GRAPH: WhiteboardGraphState = { nodes: [], edges: [] };
 
 export interface WorkbenchStoreState {
-  dockLayoutJson: Record<string, unknown> | null;
   graph: WhiteboardGraphState;
   selectedNodeId: string | null;
   pools: SolanaPool[];
@@ -110,7 +108,6 @@ export interface WorkbenchStoreState {
   walletRefreshSeq: number;
   hydrated: boolean;
 
-  setDockLayoutJson: (layout: Record<string, unknown> | null) => void;
   setGraph: (
     next: WhiteboardGraphState | ((prev: WhiteboardGraphState) => WhiteboardGraphState),
   ) => void;
@@ -308,7 +305,7 @@ function stripBulkyBacktestCandlesFromGraph(
   return anyChanged ? { ...graph, nodes: nextNodes } : graph;
 }
 
-function sanitizeWorkspacesForStorage(
+function newestWorkspaces(
   workspaces: SavedWorkspaceRecord[],
 ): SavedWorkspaceRecord[] {
   return [...workspaces]
@@ -317,11 +314,7 @@ function sanitizeWorkspacesForStorage(
       const tb = Date.parse(b.savedAt);
       return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
     })
-    .slice(0, MAX_SAVED_WORKSPACES)
-    .map((ws) => ({
-      ...ws,
-      graph: stripBulkyBacktestCandlesFromGraph(ws.graph),
-    }));
+    .slice(0, MAX_SAVED_WORKSPACES);
 }
 
 function readStorageJson(key: string): unknown {
@@ -343,15 +336,18 @@ function isValidGraph(v: unknown): v is WhiteboardGraphState {
   return isPlainRecord(v) && Array.isArray(v.nodes) && Array.isArray(v.edges);
 }
 
-function isValidWorkspaceRecord(v: unknown): v is SavedWorkspaceRecord {
-  if (!isPlainRecord(v)) return false;
-  return (
-    typeof v.name === "string" &&
-    v.name.length > 0 &&
-    typeof v.savedAt === "string" &&
-    typeof v.activePoolAddress === "string" &&
-    isValidGraph(v.graph)
-  );
+function deserializeWorkspace(value: unknown): SavedWorkspaceRecord | null {
+  if (!isPlainRecord(value)) return null;
+  const { id, name, savedAt, activePoolAddress, graph, dockLayout } = value;
+  if (typeof name !== "string" || !name.trim() || typeof savedAt !== "string" ||
+      typeof activePoolAddress !== "string" || !isValidGraph(graph)) return null;
+
+  // Legacy /save records included a derived nodeCount and no dock layout.
+  return {
+    ...(typeof id === "string" ? { id } : {}),
+    name, savedAt, activePoolAddress, graph,
+    dockLayout: isPlainRecord(dockLayout) ? dockLayout : null,
+  };
 }
 
 function withRun(runs: StrategyRunRecord[], run: StrategyRunRecord) {
@@ -476,7 +472,6 @@ function ledgerActions(
 }
 
 export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
-  dockLayoutJson: null,
   graph: EMPTY_GRAPH,
   selectedNodeId: null,
   pools: [],
@@ -495,11 +490,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
   coingeckoModeLabel: "CoinGecko API",
   walletRefreshSeq: 0,
   hydrated: false,
-
-  setDockLayoutJson: (layout) => {
-    set({ dockLayoutJson: layout });
-    writeStorageJson(DOCK_LAYOUT_STORAGE_KEY, layout);
-  },
 
   setGraph: (next) => {
     const prev = get().graph;
@@ -630,7 +620,10 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
   requestWalletRefresh: () => set((s) => ({ walletRefreshSeq: s.walletRefreshSeq + 1 })),
 
   setSavedWorkspaces: (workspaces) => {
-    const bounded = sanitizeWorkspacesForStorage(workspaces);
+    const bounded = newestWorkspaces(workspaces).map((ws) => ({
+      ...ws,
+      graph: stripBulkyBacktestCandlesFromGraph(ws.graph),
+    }));
     set({ savedWorkspaces: bounded });
     writeStorageJson(WORKSPACES_STORAGE_KEY, bounded);
   },
@@ -698,11 +691,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
         .slice(0, 100);
     }
 
-    const savedDock = readStorageJson(DOCK_LAYOUT_STORAGE_KEY);
-    if (isPlainRecord(savedDock)) {
-      patch.dockLayoutJson = savedDock;
-    }
-
     const savedGraph = readStorageJson(GRAPH_STORAGE_KEY);
     if (isValidGraph(savedGraph) && savedGraph.nodes.length > 0) {
       patch.graph = savedGraph;
@@ -717,10 +705,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
 
     const savedWorkspaces = readStorageJson(WORKSPACES_STORAGE_KEY);
     if (Array.isArray(savedWorkspaces)) {
-      patch.savedWorkspaces = savedWorkspaces
-        .filter(isValidWorkspaceRecord)
-        .sort((a, b) => Date.parse(b.savedAt) - Date.parse(a.savedAt))
-        .slice(0, MAX_SAVED_WORKSPACES);
+      patch.savedWorkspaces = newestWorkspaces(
+        savedWorkspaces.map(deserializeWorkspace).filter((ws) => ws !== null),
+      );
     }
 
     set(patch);
