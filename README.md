@@ -6,11 +6,11 @@ For a Solana trader sizing a position, the sell route can matter more than the c
 
 In a recorded Punch/SOL comparison, **one of three sizes** met a 0.60% cost limit. Add a 0.05% cap on each sell pool's TVL and **none fit**. The 50 USDC order alone represented 0.0859% of the Meteora pool. The quotes stayed the same.
 
-[Run locally](#run-locally) · [Demo walkthrough](docs/demo.md) · [Verify the numbers](src/lib/__tests__/exit-replay.test.ts) · [Powered by CoinGecko API](https://www.coingecko.com/en/api)
+[Live app](https://daneon.tech) · [Live exit replay](https://daneon.tech/?replay=exit) · [Run locally](#run-locally) · [Demo walkthrough](docs/demo.md) · [Verify the numbers](src/lib/__tests__/exit-replay.test.ts) · [Powered by CoinGecko API](https://www.coingecko.com/en/api)
 
 ## Try it in 30 seconds
 
-1. Stay in **Demo** and click **See why**, or open [the replay on localhost](http://localhost:3000/?replay=exit) after setup. **Exit replay** in the footer brings it back.
+1. Stay in **Demo** and click **See why**, open [the live exit replay](https://daneon.tech/?replay=exit), or open [localhost](http://localhost:3000/?replay=exit) after local setup. **Exit replay** in the footer brings it back.
 2. The dialog opens with **+ TVL cap** active and shows **0/3 · 50 USDC fits on cost but exceeds the TVL cap**. Switch to **Cost only** and back to **+ TVL cap** to see how the cap changes the verdict for 50 USDC. Open **Show the math and sources** to see the exact sell-back amount, pool TVL and Solana slot.
 3. Select **Quote refresh** for a separate recording. Change the cost limit from **0.60%** to **0.75%**. The cost verdict changes while the volume alert remains.
 
