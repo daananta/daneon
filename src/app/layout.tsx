@@ -7,7 +7,21 @@ const APP_TITLE = "DaNeon — Solana Trading Terminal";
 const APP_DESCRIPTION =
   "Solana trading terminal with live Jupiter swaps, on-chain token checks, and strategy simulation.";
 
+function resolveMetadataBase(): URL {
+  const raw = process.env.APP_URL?.trim() || process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (raw) {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") return parsed;
+    } catch {
+      // Fall back to localhost when unset or invalid during local builds.
+    }
+  }
+  return new URL("http://localhost:3000");
+}
+
 export const metadata: Metadata = {
+  metadataBase: resolveMetadataBase(),
   title: APP_TITLE,
   description: APP_DESCRIPTION,
   applicationName: "DaNeon",

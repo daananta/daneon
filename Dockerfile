@@ -23,8 +23,10 @@ FROM base AS builder
 ENV NEXT_OUTPUT_STANDALONE=1
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-# Next.js writes the configured response headers into the build output.
+# Next.js writes the configured response headers and metadataBase into the build output.
 ARG ENABLE_HSTS=false
+ARG NEXT_PUBLIC_APP_URL=
+ENV NEXT_PUBLIC_APP_URL=${NEXT_PUBLIC_APP_URL}
 RUN pnpm run build
 
 # 3. Minimal non-root production runner
