@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type RefObject } from "react";
 import { ArrowRight, Check, ChevronRight, ExternalLink, History, X } from "lucide-react";
+import { CoinGeckoIcon } from "@/components/ui/CoinGeckoIcon";
 import { useLanguage } from "@/lib/i18n";
 import { withinCostLimit } from "@/lib/order-size-comparison";
 import { formatQuoteAtoms } from "@/lib/quote-display";
@@ -22,6 +23,18 @@ const stamp = (at: number) => new Date(at).toISOString().slice(11, 19);
 
 function openReplay(node: HTMLDialogElement | null) {
   if (node && !node.open) node.showModal();
+}
+
+function clearReplayQueryParam() {
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("replay") !== "exit") return;
+    url.searchParams.delete("replay");
+    const next = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState(window.history.state, "", next || "/");
+  } catch {
+    // Ignore history API restrictions
+  }
 }
 
 function initiallyHidden() {
@@ -50,6 +63,7 @@ export function ExitReplay({ recording: { pool, price }, dialog, onViewOrder }: 
   const spend = formatQuoteAtoms(first.spent, 6) + " USDC";
   const headline = t(`Vì sao cảnh báo lệnh ${spend}?`, `Why flag a ${spend} swap?`);
   const hide = () => {
+    clearReplayQueryParam();
     setHidden(true);
     safeLocalStorageSet(HIDE_KEY, "1");
   };
@@ -81,7 +95,7 @@ export function ExitReplay({ recording: { pool, price }, dialog, onViewOrder }: 
 
     <dialog ref={dialog} className={styles.dialog} aria-labelledby="replay-heading" data-testid="exit-replay"
       onKeyDown={event => event.stopPropagation()}
-      onClose={() => { setScene("size"); setSession(id => id + 1); }}
+      onClose={() => { clearReplayQueryParam(); setScene("size"); setSession(id => id + 1); }}
       onClick={event => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
       <div>
         <div className={styles.top}>
@@ -104,10 +118,11 @@ export function ExitReplay({ recording: { pool, price }, dialog, onViewOrder }: 
         <footer>
           <p>{t("Báo giá Jupiter đã lưu, chưa tính phí mạng hay trượt giá khi khớp. Không đặt lệnh.",
             "Recorded Jupiter quotes before network fees and execution slippage. No trade placed.")}{" "}
-            <a className="whitespace-nowrap underline underline-offset-2" href="https://www.coingecko.com/en/api"
-              rel="noopener noreferrer" target="_blank">Powered by CoinGecko API</a>
+            <a className="inline-flex items-center gap-1.5 whitespace-nowrap align-middle underline underline-offset-2" href="https://www.coingecko.com/en/api"
+              rel="noopener noreferrer" target="_blank"><CoinGeckoIcon size={14} />Powered by CoinGecko API</a>
           </p>
           <button type="button" onClick={() => {
+            clearReplayQueryParam();
             dialog.current?.close();
             hide();
             onViewOrder();

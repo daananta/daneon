@@ -29,6 +29,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { CoinGeckoIcon } from "@/components/ui/CoinGeckoIcon";
 import { CoinIcon, unwrapCanonicalMint } from "@/components/ui/CoinIcon";
 import { PanelState } from "@/components/ui/PanelState";
 import { UiTooltip } from "@/components/ui/Tooltip";
@@ -1512,10 +1513,13 @@ export function TerminalBottomTabs({
                 </span>
               </span>
             )}
-            {holderSource && <span data-testid="holder-source" className="truncate text-zinc-400">
-              {holderSource} · {holderRead.slot ? "Slot " + holderRead.slot
-                : holderCurrent ? new Date(holderRead.at).toISOString().slice(11, 19) + " UTC"
-                  : t("Chưa xác minh thời điểm", "Time unverified")}
+            {holderSource && <span data-testid="holder-source" className="inline-flex items-center gap-1.5 truncate text-zinc-400">
+              {holderSource === "CoinGecko Pro" && <CoinGeckoIcon size={14} />}
+              <span>
+                {holderSource} · {holderRead.slot ? "Slot " + holderRead.slot
+                  : holderCurrent ? new Date(holderRead.at).toISOString().slice(11, 19) + " UTC"
+                    : t("Chưa xác minh thời điểm", "Time unverified")}
+              </span>
             </span>}
           </div>
 
@@ -2710,7 +2714,7 @@ export function TerminalBottomTabs({
                       <span className="text-[10.5px] uppercase tracking-wider text-zinc-500">
                         {securityMetrics.isNativeSol ? t("Top 10 tài khoản WSOL", "Top 10 WSOL accounts") : t("Top 10 nắm giữ", "Top 10 Holders")}
                       </span>
-                      <div className="flex items-baseline justify-between gap-1.5">
+                      <div className="flex items-center justify-between gap-1.5">
                         <span
                           className={`font-mono text-xs font-semibold tabular-nums ${
                             securityMetrics.top10Pct === null
@@ -2728,11 +2732,23 @@ export function TerminalBottomTabs({
                             ? `${securityMetrics.top10Pct.toFixed(1)}%`
                             : "—"}
                         </span>
-                        {securityMetrics.top10Pct !== null && (
-                          <span className="truncate text-[10px] text-zinc-400">
-                            {securityMetrics.top10Source}
-                          </span>
-                        )}
+                        {securityMetrics.top10Pct !== null &&
+                          (securityMetrics.top10Source === "CoinGecko Pro" ? (
+                            <UiTooltip content="CoinGecko Pro">
+                              <span
+                                data-testid="security-top10-coingecko-badge"
+                                className="inline-flex shrink-0 items-center"
+                                aria-label="CoinGecko Pro"
+                              >
+                                <CoinGeckoIcon size={16} />
+                                <span className="sr-only">CoinGecko Pro</span>
+                              </span>
+                            </UiTooltip>
+                          ) : (
+                            <span className="truncate text-[10px] text-zinc-400">
+                              {securityMetrics.top10Source}
+                            </span>
+                          ))}
                       </div>
                     </div>
 

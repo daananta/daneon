@@ -69,6 +69,7 @@ import {
   getNodeDimensions,
 } from "@/whiteboard/layout";
 import { PanelState } from "@/components/ui/PanelState";
+import { CoinGeckoIcon } from "@/components/ui/CoinGeckoIcon";
 import { DaNeonLogoMark } from "@/components/ui/DaNeonLogo";
 import { UiTooltip } from "@/components/ui/Tooltip";
 import { CoinPickerDropdown } from "./CoinPickerDropdown";
@@ -2474,8 +2475,9 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
             target="_blank"
             rel="noopener noreferrer"
             data-testid="workbench-coingecko-attribution"
-            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-zinc-300 transition hover:text-zinc-100"
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-zinc-300 transition hover:text-zinc-100"
           >
+            <CoinGeckoIcon size={14} />
             <span>
               {t("Powered by CoinGecko API", "Powered by CoinGecko API")}
             </span>

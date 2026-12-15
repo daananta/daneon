@@ -111,6 +111,25 @@ describe("PR 4.4 · P0 #1: ExitReplay warning bar tones and unit-clear width for
     expect(priceBars[0].getAttribute("data-tone")).toBeNull();
     expect(priceBars[1].getAttribute("data-tone")).toBe("warn");
   });
+
+  it("clears ?replay=exit from the URL on close so reloading the page does not re-open the dialog", () => {
+    const pool = readPoolReplay()!;
+    const price = readPunchReplay()!;
+    window.history.replaceState(null, "", "/?replay=exit&foo=1#top");
+    const dialogRef = React.createRef<HTMLDialogElement>();
+    const onViewOrder = vi.fn();
+    render(
+      <ExitReplay recording={{ pool, price }} dialog={dialogRef} onViewOrder={onViewOrder} />,
+      { wrapper: Providers },
+    );
+
+    expect(window.location.search).toContain("replay=exit");
+    fireEvent.click(screen.getByTestId("replay-to-order"));
+    expect(window.location.search).toBe("?foo=1");
+    expect(window.location.hash).toBe("#top");
+    expect(onViewOrder).toHaveBeenCalledOnce();
+    window.history.replaceState(null, "", "/");
+  });
 });
 
 describe("PR 4.4 · P0 #2: README and docs match post-batch constants and guidance", () => {
