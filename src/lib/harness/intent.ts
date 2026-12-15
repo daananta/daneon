@@ -55,21 +55,39 @@ const skip = new Set((
   "HERE ABOUT SAN THANH CHI WHY LIQUIDITY PRICE PRICES MARKET VALUE ASSET PORTFOLIO ORDER LENH "
 ).trim().split(" "));
 
+const PROTOCOL_TICKERS = new Set([
+  "JITO",
+  "KAMINO",
+  "JUPITER",
+  "ORCA",
+  "RAYDIUM",
+  "METEORA",
+  "DRIFT",
+  "MARINADE",
+  "BLAZESTAKE",
+  "MARGINFI",
+]);
+
 export function explicitAsset(prompt: string): string | undefined {
   const folded = fold(prompt);
-  const targets = [
-    /\b(?:if|neu|gia su)\s+(?:gia |the price of )?\$?([a-z][a-z0-9_]{1,19})\s+(?:falls?|drops?|crashes?|rises?|goes|giam|tang|mat|sap)\b/,
-    /\bis\s+\$?([a-z][a-z0-9_]{1,19})\s+(?:(?:a|an) )?(?:safe|scam|honeypot|rug pull|fake)\b/,
-    /\b([a-z][a-z0-9_]{1,19})\s+co\s+(?:dau hieu |phai |la )*(?:lua dao|an toan|rui ro|scam|gia mao)\b/,
-    /\b(?:drawdown|volatility|liquidity|pools?|holders?)\s+(?:for|of|on|cua)\s+\$?([a-z][a-z0-9_]{1,19})\b/,
+  const directTargetPatterns = [
     /(?:\btoken|\bcoin|\bticker)\s+\$?([a-z][a-z0-9_]{1,19})\b/i,
     /(?:\bmua|\bbuy(?:ing)?|\bpurchase|\benter(?:ing)?|\bswap (?:to|into))\s+(?:(?:\$?\d[\d,.]*k?)\s*(?:usd[ct]?\b)?\s*(?:of |worth of |in |vao |cho )?)?\$?([a-z][a-z0-9_]{1,19})\b/i,
     /(?:\bcheck|phan tich|kiem tra)\s+\$?([a-z][a-z0-9_]{1,19})\b/i,
-    /(?:\busdc|\busd|\$\d[\d,.]*k?)\s+(?:of |worth of |in |vao |cho )?\$?([a-z][a-z0-9_]{1,19})\b/i,
   ];
-  for (const re of targets) {
+  const targets: Array<[RegExp, boolean]> = [
+    [/\b(?:if|neu|gia su)\s+(?:gia |the price of )?\$?([a-z][a-z0-9_]{1,19})\s+(?:falls?|drops?|crashes?|rises?|goes|giam|tang|mat|sap)\b/, false],
+    [/\bis\s+\$?([a-z][a-z0-9_]{1,19})\s+(?:(?:a|an) )?(?:safe|scam|honeypot|rug pull|fake)\b/, false],
+    [/\b([a-z][a-z0-9_]{1,19})\s+co\s+(?:dau hieu |phai |la )*(?:lua dao|an toan|rui ro|scam|gia mao)\b/, false],
+    [/\b(?:drawdown|volatility|liquidity|pools?|holders?)\s+(?:for|of|on|cua)\s+\$?([a-z][a-z0-9_]{1,19})\b/, false],
+    ...directTargetPatterns.map((re): [RegExp, boolean] => [re, true]),
+    [/(?:\busdc|\busd|\$\d[\d,.]*k?)\s+(?:of |worth of |in |vao |cho )?\$?([a-z][a-z0-9_]{1,19})\b/i, false],
+  ];
+  for (const [re, allowProtocolTicker] of targets) {
     const sym = re.exec(folded)?.[1]?.toUpperCase();
-    if (sym && !skip.has(sym)) return normalizeAssetSymbol(sym);
+    if (sym && (!skip.has(sym) || (allowProtocolTicker && PROTOCOL_TICKERS.has(sym)))) {
+      return normalizeAssetSymbol(sym);
+    }
   }
   const names = prompt.match(/(?<![\p{L}\d])\$?[A-Z][A-Z0-9_]{1,19}\b/gu)
     ?.map(v => v.replace("$", "")).filter(t => !skip.has(t));
@@ -159,7 +177,12 @@ export function readIntent(prompt: string, locale: "vi" | "en") {
   const noBorrow = denied(text, debt) || /\b(?:unleveraged|supply only|debt[- ]free|zero leverage|0%? ltv)\b/.test(text);
   const noLp = denied(text, pool + "|(?:orca|raydium|meteora) (?:lp|clmm)");
   const banned = protocols.filter(p => denied(text, "(?:(?:" + debt + "|" + pool + "|stake|staking|supply)(?: tren| qua| on| via| from| at)? )?" + p));
-  const stake = /\b(?:stake|staking|jito)\b/.test(text) && !denied(text, "stake|staking|jito");
+  const purchaseInfo = purchaseIntent(text, prompt, terms.capital);
+  const hasStakeVerb = /\b(?:stake|staking)\b/.test(text) && !denied(text, "stake|staking");
+  const buyingJitoTicker = Boolean(
+    purchaseInfo.buy && purchaseInfo.target?.toUpperCase() === "JITO" && !hasStakeVerb
+  );
+  const stake = (hasStakeVerb || (/\bjito\b/.test(text) && !buyingJitoTicker)) && !denied(text, "stake|staking|jito");
   const stakeShare = /\b(?:stake|staking)(?: (?:via|qua|tren) jito)?\s+(\d+(?:[.,]\d+)?)\s*%(?!\s*(?:apy|apr|ltv))/.exec(text)
     ?? /\b(\d+(?:[.,]\d+)?)\s*%\s*(?:sol |of (?:my )?(?:sol|capital) |von )?(?:for |vao |de )?(?:stake|staking|jito)\b(?!\s*(?:apy|apr)\b)/.exec(text);
   const onlyStake = stake && /\b(?:(?:only|chi)(?: want to| muon)? (?:stake|staking|jito)|(?:stake|staking|jito) only)\b/.test(text);
@@ -203,7 +226,7 @@ export function readIntent(prompt: string, locale: "vi" | "en") {
   const stop = /(?:\bsl\b|stop[ -]?loss|cat lo)\s*[:=]?\s*[-−]?(\d+(?:[.,]\d+)?)\s*%/.exec(text);
   const take = /(?:\btp\b|take[ -]?profit|chot loi)\s*[:=]?\s*\+?(\d+(?:[.,]\d+)?)\s*%/.exec(text);
   return { ...terms, bareCapital, text, noBorrow, noLp, banned, stake, onlyStake, borrow, equal, crashShockPct,
-    ...purchaseIntent(text, prompt, terms.capital),
+    ...purchaseInfo,
     stakePct: stakeShare ? Number(stakeShare[1].replace(",", ".")) : undefined,
     stop: stop ? Number(stop[1].replace(",", ".")) : undefined,
     take: take ? Number(take[1].replace(",", ".")) : undefined,

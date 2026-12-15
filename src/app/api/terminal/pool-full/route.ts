@@ -566,10 +566,16 @@ export async function GET(request: NextRequest) {
     };
 
     const obsAt = poolDetail.observation?.observedAt ?? Date.parse(fetchedAt);
+    const clmmAt = poolDetail.clmmObservation?.observedAt;
+    const earliestObs =
+      Number.isFinite(obsAt) && obsAt > 0 && typeof clmmAt === "number" && Number.isFinite(clmmAt) && clmmAt > 0
+        ? Math.min(obsAt, clmmAt)
+        : obsAt;
     const now = Date.now();
-    const expiresAt = Number.isFinite(obsAt) && obsAt > 0
-      ? Math.min(now + POOL_FULL_TTL_MS, obsAt + 110_000)
-      : now + POOL_FULL_TTL_MS;
+    const maxTtl = clmmVenue(dexId) && !poolDetail.clmmObservation ? 5_000 : POOL_FULL_TTL_MS;
+    const expiresAt = Number.isFinite(earliestObs) && earliestObs > 0
+      ? Math.min(now + maxTtl, earliestObs + 110_000)
+      : now + maxTtl;
     if (expiresAt > now) {
       setBoundedMap(poolFullCache, pool, {
         data: { poolDetail, coinOverview },

@@ -183,7 +183,7 @@ export function buildInitialStrategyRun(params: {
     executionMode,
     tradingMode,
     ...(tradingMode === "real" && params.walletAddress ? { walletAddress: params.walletAddress } : {}),
-    capitalUsd: Number(capitalUsd.toFixed(2)),
+    capitalUsd: Number(capitalUsd.toFixed(6)),
     entryPriceUsd,
     ...(rangePct !== undefined ? { rangePct } : {}),
     ...(lowerPriceUsd !== undefined ? { lowerPriceUsd } : {}),
@@ -396,7 +396,7 @@ export function applyStepUpdateToStrategyRun(
             protocol: desc.protocol,
             titleVi: desc.titleVi,
             titleEn: desc.titleEn,
-            amountUsd: Number(desc.amountUsd.toFixed(2)),
+            amountUsd: Number(desc.amountUsd.toFixed(6)),
             inputSymbol: desc.inputSymbol,
             outputSymbol: desc.outputSymbol,
             ...(desc.feedsLpStepId ? { feedsLpStepId: desc.feedsLpStepId } : {}),
@@ -412,7 +412,7 @@ export function applyStepUpdateToStrategyRun(
     return {
       ...s,
       ...(typeof patch.amountUsd === "number"
-        ? { amountUsd: Number(patch.amountUsd.toFixed(patch.demoReceipt ? 6 : 2)) }
+        ? { amountUsd: Number(patch.amountUsd.toFixed(6)) }
         : {}),
       state: patch.state,
       ...(patch.demoReceipt ? { demoReceipt: patch.demoReceipt } : {}),

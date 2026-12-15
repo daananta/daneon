@@ -1,4 +1,4 @@
-import { closedCandles } from "../market-risk/closed-candles";
+import { closedCandles, ROLLOVER_GRACE_MS } from "../market-risk/closed-candles";
 import { fetchPoolReplayBars } from "../coingecko";
 import type { SolanaPool } from "../types";
 import {
@@ -40,19 +40,33 @@ async function readHistory(
     market.requestedDays = requestedDays;
   }
   const timeframe = step === DAY_SECONDS ? "day" : "hour";
-  const before = Math.floor(now / 1000 / step) * step - 1;
-  market.through = before + 1;
+  const through = Math.floor(now / 1000 / step) * step;
+  const before = through - 1;
+  const inRolloverGrace = now >= through * 1000 && now - through * 1000 < ROLLOVER_GRACE_MS;
+  market.through = through;
   try {
     const pair = await fetchPoolReplayBars(pool.address, timeframe, "token", before);
-    const prices = readBars(pair.json, market, before);
+    let prices = readBars(pair.json, market, before);
     if (prices.error) return fail(prices.error);
-    if (prices.bars.size && !prices.bars.has(before + 1 - step)) return fail("stale-history");
+    let effectiveThrough = through;
+    if (prices.bars.size && !prices.bars.has(through - step)) {
+      if (inRolloverGrace && prices.bars.has(through - 2 * step)) {
+        effectiveThrough = through - step;
+        market.through = effectiveThrough;
+        prices = readBars(pair.json, market, effectiveThrough - 1);
+        if (prices.error) return fail(prices.error);
+        if (!prices.bars.has(effectiveThrough - step)) return fail("stale-history");
+      } else {
+        return fail("stale-history");
+      }
+    }
+    const effectiveBefore = effectiveThrough - 1;
     if (requestedDays === undefined) {
       if (prices.bars.size < 3) return fail("unavailable");
       market.availableSeconds = (prices.bars.size - 1) * step;
     } else if (prices.bars.size < 1 + requestedDays * DAY_SECONDS / step) {
       const span = Math.max(0, prices.bars.size - 1) * step;
-      if ([...prices.bars.keys()].some((t, i) => t !== before + 1 - step - span + i * step)) {
+      if ([...prices.bars.keys()].some((t, i) => t !== effectiveThrough - step - span + i * step)) {
         return fail("missing-intervals");
       }
       market.availableSeconds = span;
@@ -61,14 +75,19 @@ async function readHistory(
 
     const usd = await fetchPoolReplayBars(pool.address, timeframe, "usd", before);
     if (pair.source !== usd.source) return fail("source-mismatch");
-    const marks = readBars(usd.json, market, before);
+    const marksCheck = readBars(usd.json, market, before);
+    if (marksCheck.error) return fail(marksCheck.error);
+    const marks = effectiveBefore === before ? marksCheck : readBars(usd.json, market, effectiveBefore);
     if (marks.error) return fail(marks.error);
     if (prices.bars.size !== marks.bars.size) return fail("missing-quote");
     // token=quote reverses the response metadata. Validate it before using
     // its direct USD mark, including for stablecoins. Never assume a $1 peg.
     const quote = await fetchPoolReplayBars(pool.address, timeframe, "usd", before, "quote");
     if (quote.source !== pair.source) return fail("source-mismatch");
-    const direct = readBars(quote.json, { ...market, baseMint: market.quoteMint, quoteMint: market.baseMint }, before);
+    const reversedMarket = { ...market, baseMint: market.quoteMint, quoteMint: market.baseMint };
+    const directCheck = readBars(quote.json, reversedMarket, before);
+    if (directCheck.error) return fail(directCheck.error);
+    const direct = effectiveBefore === before ? directCheck : readBars(quote.json, reversedMarket, effectiveBefore);
     if (direct.error) return fail(direct.error);
     if (direct.bars.size !== prices.bars.size) return fail("missing-quote");
     const captured = {

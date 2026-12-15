@@ -4,6 +4,7 @@ import { plannerBuyQuote } from "@/lib/ticket-quote";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { fetchJsonWithFallback, fetchTokenSafetyAndTrades, freshPoolSnapshot, observedFeeBps } from "@/lib/coingecko";
+import { includedById, solanaPoolIdentity } from "@/lib/market-risk/pool-identity";
 import { acquireConcurrencySlot } from "@/lib/concurrency-limit";
 import { isRpcBackedOff, recordRpcFailure } from "@/lib/rpc-backoff";
 import { raceWithSignal } from "@/lib/server-state";
@@ -45,6 +46,7 @@ import {
   evaluatePreTradeVerdict,
   fetchJupiterLiveQuote,
   fetchSolanaMintOnChainIntel,
+  isCompleteMintOnChainIntel,
   formatPreTradeVerdictHeadline,
   KNOWN_MINT_DECIMALS,
   normalizeJupiterPriceImpactPct,
@@ -82,7 +84,8 @@ const ProtocolSimulateRouteRequestSchema = ProtocolSimulateRequestSchema.extend(
     ])
     .transform((value) => (typeof value === "number" ? value : undefined))
     .optional(),
-}).refine(p => (p.protocol === "solana-audit" && p.amountUsd >= 0) || p.amountUsd >= 1 || (
+}).refine(p => (p.protocol === "solana-audit" && p.amountUsd >= 0) || p.amountUsd >= 1 ||
+  (p.inputMint === USDC_MINT && p.inputAmountUi !== undefined && p.inputAmountUi >= 1) || (
   p.amountUsd > 0 && p.protocol === "kamino" && p.actionKind === "kamino-repay" && !p.userPublicKey &&
   p.inputMint === USDC_MINT && (p.inputAmountUi === undefined || p.inputAmountUi === p.amountUsd) &&
   exactAmountUi(uiAmountToRawString(p.amountUsd, 6), 6) === p.amountUsd
@@ -212,8 +215,10 @@ async function resolveMintDecimals(mint: string): Promise<number | null> {
 }
 
 async function fetchPoolLiveMeta(
-  poolAddress?: string
+  poolAddress?: string,
+  expectedMint?: string,
 ): Promise<{
+  identityMismatch: boolean;
   tvlUsd: number | null;
   feeBps?: number | null;
   priceUsd: number | null;
@@ -221,28 +226,48 @@ async function fetchPoolLiveMeta(
   txns24h: number | null;
 }> {
   if (!poolAddress) {
-    return { tvlUsd: null, priceUsd: null, volume24hUsd: null, txns24h: null };
+    return { identityMismatch: false, tvlUsd: null, priceUsd: null, volume24hUsd: null, txns24h: null };
   }
   const path = `/networks/solana/pools/${encodeURIComponent(poolAddress)}?include=base_token,quote_token,dex`;
   try {
     const reading = freshPoolSnapshot(poolAddress) ?? await fetchJsonWithFallback(path, path, POOL_META_TIMEOUT_MS);
     const json = reading.json as {
       data?: {
+        id?: string;
         attributes?: {
+          address?: string;
           name?: string;
           pool_fee_percentage?: string | number | null;
           reserve_in_usd?: string | number | null;
           base_token_price_usd?: string | number | null;
+          quote_token_price_usd?: string | number | null;
           volume_usd?: { h24?: string | number | null } | null;
           transactions?: {
             h24?: { buys?: number | null; sells?: number | null } | null;
           } | null;
         };
+        relationships?: {
+          base_token?: { data?: { id?: string } };
+          quote_token?: { data?: { id?: string } };
+        };
       };
+      included?: Array<{ id?: string; type?: string; attributes?: { address?: string } }>;
     };
+    const identity = json.data ? solanaPoolIdentity(json.data, includedById(json.included)) : null;
+    if (
+      !identity ||
+      identity.address !== poolAddress ||
+      (expectedMint && identity.baseMint !== expectedMint && identity.quoteMint !== expectedMint)
+    ) {
+      return { identityMismatch: true, tvlUsd: null, priceUsd: null, volume24hUsd: null, txns24h: null };
+    }
     const attrs = json.data?.attributes;
     const tvl = Number(attrs?.reserve_in_usd);
-    const price = Number(attrs?.base_token_price_usd);
+    const rawPrice =
+      expectedMint && identity.quoteMint === expectedMint
+        ? attrs?.quote_token_price_usd
+        : attrs?.base_token_price_usd;
+    const price = Number(rawPrice);
     const vol24h = Number(attrs?.volume_usd?.h24);
     const buys24h = Number(attrs?.transactions?.h24?.buys ?? NaN);
     const sells24h = Number(attrs?.transactions?.h24?.sells ?? NaN);
@@ -251,6 +276,7 @@ async function fetchPoolLiveMeta(
         ? Math.max(0, (Number.isFinite(buys24h) ? buys24h : 0) + (Number.isFinite(sells24h) ? sells24h : 0))
         : null;
     return {
+      identityMismatch: false,
       feeBps: observedFeeBps(attrs?.name ?? "", attrs?.pool_fee_percentage),
       tvlUsd: Number.isFinite(tvl) && tvl > 0 ? tvl : null,
       priceUsd: Number.isFinite(price) && price > 0 ? price : null,
@@ -258,7 +284,7 @@ async function fetchPoolLiveMeta(
       txns24h,
     };
   } catch {
-    return { tvlUsd: null, priceUsd: null, volume24hUsd: null, txns24h: null };
+    return { identityMismatch: false, tvlUsd: null, priceUsd: null, volume24hUsd: null, txns24h: null };
   }
 }
 
@@ -661,6 +687,9 @@ function formatSimulatedInputText(params: {
 }): string {
   const { inputMint, inSymbol, amountUsd, simInAmountUi, inputAmountUi } = params;
   if (USD_PEGGED_MINTS.has(inputMint)) {
+    if (typeof inputAmountUi === "number" && Number.isFinite(inputAmountUi) && inputAmountUi > 0) {
+      return `${inputAmountUi.toLocaleString("en-US", { maximumFractionDigits: 6 })} ${inSymbol}`;
+    }
     return `$${Math.round(amountUsd).toLocaleString("en-US")} ${inSymbol}`;
   }
   const qty =
@@ -833,16 +862,31 @@ async function simulate(data: z.infer<typeof ProtocolSimulateRouteRequestSchema>
       const [onChain, cgSafety, poolMeta] = await Promise.all([
         fetchSolanaMintOnChainIntel(outputMint),
         fetchTokenSafetyAndTrades(outputMint, poolAddress || "", outSymbol),
-        fetchPoolLiveMeta(poolAddress),
+        fetchPoolLiveMeta(poolAddress, outputMint),
       ]);
-      if (onChain?.ok !== true) {
-        return failureResponse(200, null, onChain?.rpcHost || "solana-rpc");
+      if (!isCompleteMintOnChainIntel(onChain)) {
+        const rpcHost = (onChain as { rpcHost?: string } | null)?.rpcHost;
+        return failureResponse(200, null, rpcHost || "solana-rpc");
       }
+      if (poolAddress && poolMeta.identityMismatch) {
+        return failureResponse(
+          200,
+          "Pool metadata does not match the audited token mint.",
+          onChain.rpcHost || "solana-rpc",
+        );
+      }
+      const auditInputUsdc =
+        inputMint === USDC_MINT &&
+        typeof inputAmountUi === "number" &&
+        Number.isFinite(inputAmountUi) &&
+        inputAmountUi > 0
+          ? inputAmountUi
+          : amountUsd;
       const jupRes =
-        amountUsd > 0 && outputMint !== USDC_MINT
+        auditInputUsdc > 0 && outputMint !== USDC_MINT
           ? await fetchJupiterLiveQuote({
               outputMint,
-              amountUsd,
+              amountUsd: auditInputUsdc,
               poolReserveUsd: poolMeta.tvlUsd ?? 0,
               feeBps: poolMeta.feeBps ?? undefined,
             }).catch(() => null)
@@ -873,7 +917,7 @@ async function simulate(data: z.infer<typeof ProtocolSimulateRouteRequestSchema>
         transferFeeBps === 0 && onChain.extensions.transferFeeConfig?.configAuthority
       );
       const top10Pct = onChain.top10SupplyPct ?? cgSafety.top10HolderPct ?? null;
-      const jupiterImpactPct = plannerBuyQuote(jupRes, outputMint, amountUsd)?.priceImpactPct ?? null;
+      const jupiterImpactPct = plannerBuyQuote(jupRes, outputMint, auditInputUsdc)?.priceImpactPct ?? null;
 
       const auditVerdict = evaluatePreTradeVerdict({
         baseMint: outputMint,

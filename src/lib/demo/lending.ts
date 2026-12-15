@@ -95,12 +95,12 @@ export function settleLending(book: DemoInventory, order: DemoOrder) {
       const release = step.actionKind === "lp-withdraw";
       const underlying = release ? step.outputMint : mint;
       if (!underlying || input !== output || (release ? sim.outputMint : sim.inputMint) !== underlying ||
-          (underlying === USDC_MINT && input !== amountUsd)) throw mismatch;
+          (underlying === USDC_MINT && input !== (tokenQty ?? amountUsd))) throw mismatch;
       book.transfer({ account: "supply", key: SUPPLY + underlying, mint: underlying, quantity: input, release });
       return;
     }
     case "kamino-repay":
-      if (mint !== USDC_MINT || sim.inputMint !== USDC_MINT || input !== amountUsd || output !== input) throw mismatch;
+      if (mint !== USDC_MINT || sim.inputMint !== USDC_MINT || input !== (tokenQty ?? amountUsd) || output !== input) throw mismatch;
       repay(book, order);
       return;
     case "kamino-borrow":

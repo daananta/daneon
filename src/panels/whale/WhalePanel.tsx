@@ -24,6 +24,7 @@ import {
   type ProvenancePopoverSource,
 } from "@/components/ui/ProvenancePopover";
 import { UiTooltip } from "@/components/ui/Tooltip";
+import { parseServerClock, resolveServerTimestamp } from "@/lib/clock-skew";
 import {
   formatSignedPct,
   formatSignedUsd,
@@ -42,12 +43,53 @@ export interface CrossIntelFetchParams {
 
 interface CrossIntelCacheEntry {
   data: CrossTabIntelResponse;
+  originAt: number;
   expiresAt: number;
 }
 
 const CROSS_INTEL_CACHE = new Map<string, CrossIntelCacheEntry>();
-const CROSS_INTEL_INFLIGHT = new Map<string, Promise<CrossTabIntelResponse>>();
+const CROSS_INTEL_INFLIGHT = new Map<
+  string,
+  { seq: number; promise: Promise<CrossTabIntelResponse> }
+>();
+const CROSS_INTEL_LATEST_SEQ = new Map<string, number>();
+const CROSS_INTEL_APPLIED_SEQ = new Map<string, number>();
+const CROSS_INTEL_APPLIED_DATA = new Map<string, CrossTabIntelResponse>();
+const CROSS_INTEL_ORIGIN_AT = new WeakMap<CrossTabIntelResponse, number>();
 const CROSS_INTEL_TTL_MS = 30_000;
+const MAX_CROSS_INTEL_TRACKED = 64;
+
+function rememberAppliedCrossIntel(
+  cacheKey: string,
+  data: CrossTabIntelResponse
+): void {
+  if (
+    !CROSS_INTEL_APPLIED_DATA.has(cacheKey) &&
+    CROSS_INTEL_APPLIED_DATA.size >= MAX_CROSS_INTEL_TRACKED
+  ) {
+    const oldest = CROSS_INTEL_APPLIED_DATA.keys().next().value;
+    if (oldest !== undefined) CROSS_INTEL_APPLIED_DATA.delete(oldest);
+  }
+  CROSS_INTEL_APPLIED_DATA.set(cacheKey, data);
+}
+
+function resolveCrossIntelOriginAt(
+  fetchedAt: string | undefined,
+  res: Response,
+  clientReceivedAt: number
+): number | null {
+  const clock = parseServerClock(res);
+  if (clock.invalidAge) return null;
+  if (!fetchedAt) {
+    return clientReceivedAt - clock.proxyAgeMs;
+  }
+  const rawMs = Date.parse(fetchedAt);
+  if (!Number.isFinite(rawMs) || rawMs <= 0) return null;
+  const resolved = resolveServerTimestamp(rawMs, clock, clientReceivedAt, {
+    allowFastClient: true,
+  });
+  return resolved.ok ? resolved.observedAt : null;
+}
 
 export function buildCrossIntelQuery(params: CrossIntelFetchParams): string {
   const qs = new URLSearchParams();
@@ -61,7 +103,9 @@ export function getCachedCrossIntel(
   cacheKey: string
 ): CrossTabIntelResponse | null {
   const cached = CROSS_INTEL_CACHE.get(cacheKey);
-  return cached && cached.expiresAt > Date.now() ? cached.data : null;
+  if (cached && cached.expiresAt > Date.now()) return cached.data;
+  if (cached) CROSS_INTEL_CACHE.delete(cacheKey);
+  return null;
 }
 
 export function isCachedCrossIntelFresh(cacheKey: string): boolean {
@@ -82,29 +126,60 @@ export async function fetchCrossIntelCached(
     if (cached && cached.expiresAt > Date.now()) {
       return cached.data;
     }
+    if (cached) CROSS_INTEL_CACHE.delete(cacheKey);
     const inFlight = CROSS_INTEL_INFLIGHT.get(cacheKey);
     if (inFlight) {
-      return inFlight;
+      return inFlight.promise;
     }
   }
 
+  const seq = (CROSS_INTEL_LATEST_SEQ.get(cacheKey) ?? 0) + 1;
+  CROSS_INTEL_LATEST_SEQ.set(cacheKey, seq);
+
   const req = (async () => {
-    const res = await fetch(`/api/terminal/cross-intel?${queryParams}`);
+    const res = await fetch(
+      `/api/terminal/cross-intel?${queryParams}`,
+      options?.force ? { cache: "no-store" } : undefined
+    );
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
     const json = (await res.json()) as CrossTabIntelResponse;
-    if (json.source !== "fallback") {
-      CROSS_INTEL_CACHE.set(cacheKey, { data: json, expiresAt: Date.now() + CROSS_INTEL_TTL_MS });
+    const clientReceivedAt = Date.now();
+    const originAt = resolveCrossIntelOriginAt(
+      json.fetchedAt,
+      res,
+      clientReceivedAt
+    );
+    if (originAt !== null) {
+      CROSS_INTEL_ORIGIN_AT.set(json, originAt);
+    }
+
+    const appliedSeq = CROSS_INTEL_APPLIED_SEQ.get(cacheKey) ?? 0;
+    if (seq < appliedSeq) {
+      return CROSS_INTEL_APPLIED_DATA.get(cacheKey) ?? json;
+    }
+
+    CROSS_INTEL_APPLIED_SEQ.set(cacheKey, seq);
+    rememberAppliedCrossIntel(cacheKey, json);
+    const expiresAt = originAt !== null ? originAt + CROSS_INTEL_TTL_MS : 0;
+    if (json.source !== "fallback" && expiresAt > clientReceivedAt) {
+      CROSS_INTEL_CACHE.set(cacheKey, {
+        data: json,
+        originAt: originAt!,
+        expiresAt,
+      });
+    } else {
+      CROSS_INTEL_CACHE.delete(cacheKey);
     }
     return json;
   })();
 
-  CROSS_INTEL_INFLIGHT.set(cacheKey, req);
+  CROSS_INTEL_INFLIGHT.set(cacheKey, { seq, promise: req });
   try {
     return await req;
   } finally {
-    if (CROSS_INTEL_INFLIGHT.get(cacheKey) === req) {
+    if (CROSS_INTEL_INFLIGHT.get(cacheKey)?.promise === req) {
       CROSS_INTEL_INFLIGHT.delete(cacheKey);
     }
   }
@@ -621,13 +696,19 @@ export function WhalePanel({
         { force: false }
       ),
     enabled: Boolean(cacheKey),
-    staleTime: query => query.state.data?.source === "fallback" ? 0 : CROSS_INTEL_TTL_MS,
+    staleTime: (query) => {
+      const d = query.state.data;
+      if (!d || d.source === "fallback") return 0;
+      const origin = CROSS_INTEL_ORIGIN_AT.get(d);
+      const base = origin !== undefined ? origin : query.state.dataUpdatedAt;
+      return Math.max(0, base + CROSS_INTEL_TTL_MS - query.state.dataUpdatedAt);
+    },
     retry: 1,
     initialData: () => (cacheKey ? getCachedCrossIntel(cacheKey) ?? undefined : undefined),
     initialDataUpdatedAt: () => {
       const cached = cacheKey ? CROSS_INTEL_CACHE.get(cacheKey) : undefined;
       return cached && cached.expiresAt > Date.now()
-        ? cached.expiresAt - CROSS_INTEL_TTL_MS
+        ? cached.originAt
         : undefined;
     },
   });
@@ -704,7 +785,10 @@ export function WhalePanel({
     : dataUpdatedAt || null;
 
   const handleForceRefresh = async () => {
+    if (!cacheKey) return;
+    const targetKey = cacheKey;
     try {
+      await queryClient.cancelQueries({ queryKey: ["cross-intel", targetKey] });
       const fresh = await fetchCrossIntelCached(
         {
           poolAddress: effectivePool,
@@ -713,7 +797,14 @@ export function WhalePanel({
         },
         { force: true }
       );
-      if (fresh && cacheKey) queryClient.setQueryData(["cross-intel", cacheKey], fresh);
+      if (!fresh) return;
+      const toPublish = CROSS_INTEL_APPLIED_DATA.get(targetKey) ?? fresh;
+      const origin = CROSS_INTEL_ORIGIN_AT.get(toPublish);
+      queryClient.setQueryData(
+        ["cross-intel", targetKey],
+        toPublish,
+        origin !== undefined && origin > 0 ? { updatedAt: origin } : undefined
+      );
     } catch (err) {
       toast.error(
         `${tk("apiError")}: ${err instanceof Error ? err.message : t("Tải lại thất bại", "Refresh failed")}`

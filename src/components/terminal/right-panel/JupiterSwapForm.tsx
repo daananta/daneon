@@ -15,6 +15,7 @@ import {
   formatSignedUsd,
   formatTokenPrice,
 } from "@/lib/format";
+import { isFreshNow } from "@/lib/market-risk/policy";
 import { useLanguage } from "@/lib/i18n";
 import type { PaperPosition } from "@/lib/paper-wallet";
 import type { JupiterLiveQuote } from "@/lib/solana-onchain";
@@ -200,7 +201,8 @@ export function JupiterSwapForm({
 }: JupiterSwapFormProps) {
   const { t } = useLanguage();
 
-  const entryGapPct = !poolPriceStale && poolPriceAt && jupiterQuote?.source === "jupiter-live" &&
+  const entryGapPct = !poolPriceStale && isFreshNow(poolPriceAt) &&
+    jupiterQuote?.source === "jupiter-live" &&
     activeQuoteAsset === "USDC" && referencePrice && referencePrice > 0 &&
     jupiterQuote?.effectivePriceUsd && jupiterQuote.effectivePriceUsd > 0
     ? (jupiterQuote.effectivePriceUsd / referencePrice - 1) * 100 : null;

@@ -76,11 +76,23 @@ export const JUP_POOL = makePool("JUP", JUP_MINT, 0.95, "orca", 38);
 export const JITOSOL_POOL = makePool("jitoSOL", JITOSOL_MINT, 158.2, "orca", 14);
 
 export function makeEvidence(): GatheredEvidence {
+  const verifiedSol: SolanaPool = {
+    ...SOL_POOL,
+    clmmObservation: {
+      source: "solana-rpc",
+      venue: "orca",
+      address: SOL_POOL.address,
+      baseMint: SOL_POOL.baseMint,
+      quoteMint: SOL_POOL.quoteMint,
+      slot: 300_000_000,
+      observedAt: SOL_POOL.observation?.observedAt ?? Date.now(),
+    },
+  };
   return {
-    pools: [SOL_POOL, SOL_RAYDIUM_POOL, PAXG_POOL, WIF_POOL, JUP_POOL, JITOSOL_POOL],
-    primaryPool: SOL_POOL,
+    pools: [verifiedSol, SOL_RAYDIUM_POOL, PAXG_POOL, WIF_POOL, JUP_POOL, JITOSOL_POOL],
+    primaryPool: verifiedSol,
     poolsByMint: {
-      [SOL_MINT]: SOL_POOL,
+      [SOL_MINT]: verifiedSol,
       [PAXG_MINT]: PAXG_POOL,
       [WIF_MINT]: WIF_POOL,
       [JUP_MINT]: JUP_POOL,

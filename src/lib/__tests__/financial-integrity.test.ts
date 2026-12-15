@@ -189,7 +189,7 @@ describe("Whole-plan execution boundary", () => {
     expect(flow(spec).steps).toHaveLength(0);
     expect(evaluate(ir).computed.netEquityUsd).toBeCloseTo(10000, 6);
   });
-  it.each(["pumpswap", "raydium-cpmm", "meteora-damm", "orca-cpmm"])("never infers a Whirlpool route from %s", dexId => {
+  it.each(["pumpswap", "raydium-cpmm", "meteora-dlmm", "meteora-damm", "orca-cpmm"])("never infers a Whirlpool route from %s", dexId => {
     const primaryPool = { ...SOL_POOL, dexId };
     const { spec } = compileStrategyIR({ ...base, legs: [], maxLossUsd: 1000 }, { ...makeEvidence(), primaryPool });
     expect(spec.projectionOnly).toBe("venue");
@@ -197,16 +197,36 @@ describe("Whole-plan execution boundary", () => {
     expect(flow(spec).steps).toHaveLength(0);
     expect(spec.swapTargetPoolAddress).toBeUndefined();
   });
-  it("keeps unverified Meteora DLMM projections off the Orca route and out of execution", () => {
+  it("keeps unverified Meteora DLMM projections off execution and emits Meteora steps once verified", () => {
     const primaryPool = { ...SOL_POOL, dexId: "meteora-dlmm", clmmObservation: undefined };
     const { spec } = compileStrategyIR({ ...base, legs: [], maxLossUsd: 1000 }, { ...makeEvidence(), primaryPool });
-    expect(spec.executionSteps?.filter(s => s.action === "lp")).toMatchObject([{
-      protocol: "meteora", title: expect.stringContaining("Meteora DLMM"), deepLinkUrl: "https://app.meteora.ag/dlmm",
-    }]);
-    expect(spec.executionSteps?.some(s => s.protocol === "orca" || s.title.includes("Orca Whirlpool"))).toBe(false);
+    expect(spec.executionSteps).toEqual([]);
     expect(spec.projectionOnly).toBe("venue");
     expect(spec.swapTargetPoolAddress).toBeUndefined();
     expect(flow(spec, primaryPool).steps).toHaveLength(0);
+
+    const verifiedPool = {
+      ...primaryPool,
+      clmmObservation: {
+        source: "solana-rpc" as const,
+        venue: "meteora" as const,
+        address: primaryPool.address,
+        baseMint: primaryPool.baseMint,
+        quoteMint: primaryPool.quoteMint,
+        slot: 300_000_000,
+        observedAt: Date.now(),
+      },
+    };
+    const ev = makeEvidence();
+    const verified = compileStrategyIR(
+      { ...base, legs: [], maxLossUsd: 1000 },
+      { ...ev, primaryPool: verifiedPool, pools: [verifiedPool, ...ev.pools.filter(p => p.address !== verifiedPool.address)] },
+    ).spec;
+    expect(verified.projectionOnly).toBeUndefined();
+    expect(verified.executionSteps?.filter(s => s.action === "lp")).toMatchObject([{
+      protocol: "meteora", title: expect.stringContaining("Meteora DLMM"), deepLinkUrl: "https://app.meteora.ag/dlmm",
+    }]);
+    expect(verified.executionSteps?.some(s => s.protocol === "orca" || s.title.includes("Orca Whirlpool"))).toBe(false);
   });
 });
 

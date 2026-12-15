@@ -84,7 +84,7 @@ export function evaluateMarket(id: { address: string; base: string; quote: strin
     };
     const exitSignal = byLeg(exit), entrySignal = byLeg(entry);
     const lead = common.find(s => s.kind === "top10") ?? exitSignal ?? entrySignal ?? common[0] ?? null;
-    return { entry, exit, exposure: sellExposure(r, exit, allowEstimate), exitSignal, entrySignal, matched, total: all.length, lead,
+    return { entry, exit, exposure: sellExposure(r, exit, allowEstimate, now), exitSignal, entrySignal, matched, total: all.length, lead,
       partial: partial || incomplete };
   });
   return { pool, holders, wrappedSol, tape, quality, incomplete, common, sizes };

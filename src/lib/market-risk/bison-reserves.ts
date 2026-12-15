@@ -63,7 +63,15 @@ export function valueBisonInventory(inventory: NonNullable<ReturnType<typeof bis
     address: BISON_SOL_USDC, dex: "bisonfi", base: SOL_MINT, quote: USDC_MINT,
     source: "solana-rpc+coingecko" as const, observedAt: Math.min(solAt, at),
     reserve, activity: activity({}, at), liquidity: null, tape: null,
-    estimate: { ...inventory, solUsd: sol.usd, usdcUsd: usdc.usd, solAt, usdcAt, rpcAt: at },
+    estimate: {
+      ...inventory,
+      solUsd: sol.usd,
+      usdcUsd: usdc.usd,
+      solAt,
+      usdcAt,
+      rpcAt: at,
+      validUntil: Math.min(at + MARKET.maxAgeMs, solAt + MARKET.maxAgeMs, usdcAt + USDC_MAX_AGE_MS),
+    },
   };
 }
 

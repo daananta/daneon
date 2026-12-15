@@ -6,7 +6,7 @@ import type {
 } from "@/lib/genui-engine";
 import { plannerBuyQuote } from "@/lib/ticket-quote";
 import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
-import { resolveWalletAsset, sameOnChainAsset } from "../assets";
+import { isStableAsset, resolveWalletAsset, sameOnChainAsset } from "../assets";
 import { splitLpPairAssets } from "../lowering-steps";
 import {
   assetShockMultiplierFormula,
@@ -197,6 +197,16 @@ export function compileSpotLeg(
     },
   };
 
+  const walletTokenQtyExpr =
+    leg.funding.source === "wallet" && sameOnChainAsset(upstreamAsset, ir.capital.symbol)
+      ? ctx.walletTokenQtyExprById?.get(leg.id)
+      : undefined;
+  const walletNonStableTokenQtyExpr =
+    !walletTokenQtyExpr && leg.funding.source === "wallet" && needsSwap && !isStableAsset(upstreamAsset)
+      ? `safeDiv(${budgetVar}, max(${resolveAssetPriceExpr(upstreamAsset, primary, poolBySymbol, ctx.now)}, 0.0001))`
+      : undefined;
+  const stepTokenAmountFormula = walletTokenQtyExpr ?? walletNonStableTokenQtyExpr;
+
   executionSteps.push({
     id: entryStepId,
     protocol: needsSwap ? "jupiter" : "reserve",
@@ -218,6 +228,12 @@ export function compileSpotLeg(
     inputSymbol: needsSwap ? upstreamAsset : leg.asset,
     outputSymbol: leg.asset,
     amountFormula: budgetVar,
+    ...(stepTokenAmountFormula
+      ? {
+          tokenAmountFormula: stepTokenAmountFormula,
+          tokenAmountUnit: needsSwap ? upstreamAsset : leg.asset,
+        }
+      : {}),
     fundingSource,
     ...(parentStepId ? { dependsOnStepId: parentStepId, dependsOnStepIds: [parentStepId] } : {}),
     ...(inputMint ? { inputMint } : {}),
@@ -269,6 +285,7 @@ export function compileSpotLeg(
       dependsOnStepId: entryStepId,
       dependsOnStepIds: [entryStepId],
       ...(assetMint ? { inputMint: assetMint } : {}),
+      outputMint: resolveKnownMint("USDC"),
       deepLinkUrl: "https://jup.ag/",
     });
     executionEdges.push({
@@ -303,6 +320,7 @@ export function compileSpotLeg(
       dependsOnStepId: entryStepId,
       dependsOnStepIds: [entryStepId],
       ...(assetMint ? { inputMint: assetMint } : {}),
+      outputMint: resolveKnownMint("USDC"),
       deepLinkUrl: "https://jup.ag/",
     });
     executionEdges.push({

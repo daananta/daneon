@@ -7,7 +7,8 @@ import { resolveWalletAsset, sameOnChainAsset } from "../assets";
 import { attachAstPhysicsAudit } from "../ast-guard";
 import { finalizeExecutionStepsAndEdges } from "../computed-compactor";
 import { clampNum, resolveAssetPriceUsd, resolveKnownMint, stableMark, stableMarkText } from "../formula-helpers";
-import { executionBinding, type ProjectionReason } from "../execution-availability";
+import { isWithinStablePeg, USD_PEGGED_MINTS } from "@/lib/solana-assets";
+import { executionBinding, hasStablePegIssue, type ProjectionReason } from "../execution-availability";
 import { lowerExecutionPlan } from "../lowering";
 import { buildPoolBySymbolMap, buildStrategySourceSnapshot } from "../plan-helpers";
 import { buildAstGroundedReplySummary } from "../summary-builder";
@@ -75,8 +76,15 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
   if (gold?.pool && !poolMap.has(gold.pool.baseSymbol.toUpperCase())) {
     poolMap.set(gold.pool.baseSymbol.toUpperCase(), gold.pool);
   }
+  const allLossBudgetPools = [
+    primary.pool,
+    primaryCrypto.pool,
+    ...(gold?.pool ? [gold.pool] : []),
+    ...evidence.pools,
+    ...Object.values(evidence.poolsByMint ?? {}),
+  ].filter((p): p is NonNullable<typeof p> => Boolean(p));
   const mark = isStableAsset(ir.capital.symbol)
-    ? stableMark(ir.capital.symbol, poolMap.values(), now) : undefined;
+    ? stableMark(ir.capital.symbol, allLossBudgetPools, now) : undefined;
   const effectiveCapitalUsd =
     ir.capital.denomination === "token"
       ? ir.capital.amount * resolveAssetPriceUsd(ir.capital.symbol, primary, poolMap, now)
@@ -115,7 +123,7 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
   const balBaseWeight = computeClmmBaseWeight(22, 22);
   const shockRows = Array.from(new Set([crashShock, -30, -15, 0, 25])).sort((a, b) => a - b);
   function balancedPlan() {
-    if (!lpProtocol || primaryCrypto.pool.baseMint !== primary.mint ||
+    if (!verified || !lpProtocol || primaryCrypto.pool.baseMint !== primary.mint ||
         primaryCrypto.pool.quoteMint !== resolveKnownMint(quoteSym)) return { executionSteps: [], executionEdges: [] };
     const lpDexLabel = lpProtocol === "raydium" ? "Raydium CLMM" : lpProtocol === "meteora" ? "Meteora DLMM" : "Orca Whirlpool";
     const goldMint = gold?.pool.baseMint ?? resolveKnownMint(goldSym);
@@ -225,8 +233,17 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
     primaryCrypto.pool.estimatedBaseApr == null && (isVi ? "Chưa có APR. Giả định thu phí bằng 0." : "APR unavailable. Assumes zero fee income."),
     isVi ? "Giả định vàng biến động bằng 10% mức giảm hoặc 25% mức tăng." : "Gold assumes 10% of a decline or 25% of a rise.",
   ].filter(Boolean).join(" · ");
-  const projectionOnly: ProjectionReason | undefined = mark && Math.abs(mark.usd - 1) > 0.005 ? "funding"
-    : !verified ? "venue" : !executionSteps.length ? "coverage" : undefined;
+  const lossBudgetStableMints = new Set<string>();
+  if (mark?.mint && USD_PEGGED_MINTS.has(mark.mint)) lossBudgetStableMints.add(mark.mint);
+  for (const s of executionSteps) {
+    if (s.inputMint && USD_PEGGED_MINTS.has(s.inputMint)) lossBudgetStableMints.add(s.inputMint);
+    if (s.outputMint && USD_PEGGED_MINTS.has(s.outputMint)) lossBudgetStableMints.add(s.outputMint);
+    if (s.secondaryInputMint && USD_PEGGED_MINTS.has(s.secondaryInputMint)) lossBudgetStableMints.add(s.secondaryInputMint);
+  }
+  const projectionOnly: ProjectionReason | undefined =
+    (mark && (!isWithinStablePeg(mark.usd) || mark.conflict)) || hasStablePegIssue(lossBudgetStableMints, allLossBudgetPools)
+      ? "funding"
+      : !verified ? "venue" : !executionSteps.length ? "coverage" : undefined;
   const rawSpec: GenUiAppSpec = {
     version: "1.0",
     projectionOnly,

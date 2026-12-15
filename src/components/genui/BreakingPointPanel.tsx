@@ -90,11 +90,16 @@ export function BreakingPointPanel({ spec, evaluated, market, pool, now: clock }
   const data = enabled && !query.isError && returned?.address === params.pool && returned.base === params.mint &&
     returned.quote === params.quote ? query.data : null;
   const spot = data?.pool.price && fresh(data.pool.observedAt, now) ? data.pool.price : null;
-  // Receipt-time normalization can move an observation just before UTC midnight.
-  const obsDay = data?.history ? Math.floor(data.history.observedAt / (DAY_SEC * 1000)) * DAY_SEC : 0;
-  const skewedDay = data?.history ? Math.floor((data.history.observedAt + MAX_CLOCK_SKEW_MS) / (DAY_SEC * 1000)) * DAY_SEC : 0;
-  const hist = data?.history && fresh(data.history.observedAt, now, 300_000) &&
-    (data.history.through === obsDay || data.history.through === skewedDay) ? data.history : null;
+  // Receipt-time normalization can move an observation just before UTC midnight only when real skew exists.
+  const rawHistory = data?.history as (NonNullable<ThresholdEvidence["history"]> & { clockSkewMs?: number }) | null | undefined;
+  const obsDay = rawHistory ? Math.floor(rawHistory.observedAt / (DAY_SEC * 1000)) * DAY_SEC : 0;
+  const effectiveSkewMs =
+    typeof rawHistory?.clockSkewMs === "number"
+      ? Math.max(0, Math.min(MAX_CLOCK_SKEW_MS, rawHistory.clockSkewMs))
+      : MAX_CLOCK_SKEW_MS;
+  const skewedDay = rawHistory ? Math.floor((rawHistory.observedAt + effectiveSkewMs) / (DAY_SEC * 1000)) * DAY_SEC : 0;
+  const hist = rawHistory && fresh(rawHistory.observedAt, now, 300_000) &&
+    (rawHistory.through === obsDay || rawHistory.through === skewedDay) ? rawHistory : null;
   const label = (kind: Boundary["kind"]) => kind === "loss" ? t("Chạm trần lỗ", "Loss limit") :
     kind === "health" ? t("Mô hình thanh lý · HF ≤ 1", "Modeled liquidation · HF ≤ 1") : t("Chạm biên LP", "LP range edge");
   if (!scan && preview) return <button type="button" onClick={() => setSelected(undefined)} className="p-4 text-amber-300">

@@ -2,7 +2,7 @@ import { outgoingShares } from "./allocation";
 import type { GenUiStrategySource } from "@/lib/genui-engine";
 import type { GatheredEvidence, MultiPoolScanEvidence } from "@/lib/genui/types";
 import { computeClmmSmoothEffectiveApr } from "@/lib/harness/quant-calculator";
-import { matchesLpVenue } from "@/lib/market-risk/pool-fees";
+import { clmmVenue, matchesLpVenue, verifiedClmm } from "@/lib/market-risk/pool-fees";
 import { detectTokenImpersonation, RWA_SYMBOLS } from "@/lib/solana-assets";
 import type { SolanaPool } from "@/lib/types";
 import { canonicalOnChainAsset } from "./assets";
@@ -307,8 +307,19 @@ export function buildStrategySourceSnapshot(params: {
     if (leg.kind !== "clmm-lp" || leg.dex === "model") continue;
     const base = canonicalOnChainAsset(leg.baseAsset);
     const quote = canonicalOnChainAsset(leg.quoteAsset);
-    addPool(evidence.pools.find(p => canonicalOnChainAsset(p.baseSymbol) === base &&
-      canonicalOnChainAsset(p.quoteSymbol) === quote && matchesLpVenue(p.dexId, leg.dex)));
+    const candidates = evidence.pools
+      .filter(p => canonicalOnChainAsset(p.baseSymbol) === base &&
+        canonicalOnChainAsset(p.quoteSymbol) === quote && matchesLpVenue(p.dexId, leg.dex))
+      .sort((a, b) => {
+        const aVer = verifiedClmm(a, a.baseMint, a.quoteMint) ? 1 : 0;
+        const bVer = verifiedClmm(b, b.baseMint, b.quoteMint) ? 1 : 0;
+        if (aVer !== bVer) return bVer - aVer;
+        const aVenue = clmmVenue(a.dexId) === leg.dex ? 1 : 0;
+        const bVenue = clmmVenue(b.dexId) === leg.dex ? 1 : 0;
+        if (aVenue !== bVenue) return bVenue - aVenue;
+        return (b.reserveUsd ?? 0) - (a.reserveUsd ?? 0);
+      });
+    addPool(candidates[0]);
   }
   const byMint = Object.values(evidence.poolsByMint ?? {});
   for (const symbol of wanted) {

@@ -32,6 +32,15 @@ const WIF_MINT = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm";
 
 const SOL_POOL: SolanaPool = {
   observation: { source: "coingecko-pro", observedAt: Date.now() },
+  clmmObservation: {
+    source: "solana-rpc",
+    venue: "orca",
+    address: "HJPjoWUrhoZzkNfRpHuieeFk9WcZWjwy6PBjZ81ngndJ",
+    baseMint: SOL_MINT,
+    quoteMint: USDC_MINT,
+    slot: 300_000_000,
+    observedAt: Date.now(),
+  },
   address: "HJPjoWUrhoZzkNfRpHuieeFk9WcZWjwy6PBjZ81ngndJ",
   name: "SOL / USDC",
   baseSymbol: "SOL",
@@ -59,6 +68,7 @@ const SOL_POOL: SolanaPool = {
 
 const PAXG_POOL: SolanaPool = {
   ...SOL_POOL,
+  clmmObservation: undefined,
   address: "PAXGPool11111111111111111111111111111111111",
   name: "PAXG / USDC",
   baseSymbol: "PAXG",

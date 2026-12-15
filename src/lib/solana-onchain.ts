@@ -209,6 +209,40 @@ function toNonEmptyString(val: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+const PUBKEY_STR_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+function parseAuthorityField(
+  info: Record<string, unknown> | undefined,
+  key: "mintAuthority" | "freezeAuthority",
+): { valid: boolean; value: string | null } {
+  if (!info || !Object.hasOwn(info, key)) return { valid: false, value: null };
+  const raw = info[key];
+  if (raw === null) return { valid: true, value: null };
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (PUBKEY_STR_RE.test(trimmed)) return { valid: true, value: trimmed };
+  }
+  return { valid: false, value: null };
+}
+
+/** Fail-closed completeness check for SPL/Token-2022 mint on-chain intelligence. */
+export function isCompleteMintOnChainIntel(
+  oc: SolanaMintOnChainIntel | null | undefined,
+): oc is SolanaMintOnChainIntel {
+  if (!oc || oc.ok !== true || oc.isInitialized !== true) return false;
+  if (typeof oc.decimals !== "number" || !Number.isInteger(oc.decimals) || oc.decimals < 0 || oc.decimals > 18) {
+    return false;
+  }
+  if (oc.programOwner !== TOKEN_PROGRAM_ID && oc.programOwner !== TOKEN_2022_PROGRAM_ID) return false;
+  if (!Object.hasOwn(oc, "mintAuthority") || (oc.mintAuthority !== null && (typeof oc.mintAuthority !== "string" || !PUBKEY_STR_RE.test(oc.mintAuthority)))) {
+    return false;
+  }
+  if (!Object.hasOwn(oc, "freezeAuthority") || (oc.freezeAuthority !== null && (typeof oc.freezeAuthority !== "string" || !PUBKEY_STR_RE.test(oc.freezeAuthority)))) {
+    return false;
+  }
+  return true;
+}
+
 function rawAmountToUi(rawAmount: string, decimals: number): number | null {
   if (!/^\d+$/.test(rawAmount) || decimals < 0 || decimals > 18) {
     const fallback = Number(rawAmount) / 10 ** Math.max(0, decimals);
@@ -328,6 +362,16 @@ export function identifyTokenProgram(
   return "unknown";
 }
 
+const MAX_PENDING_MINT_READS = 128;
+
+export function isMintIntelAtCapacity(mint: string): boolean {
+  const cleanMint = mint.trim();
+  const cached = onChainCache.get(cleanMint);
+  if (cached && cached.expiresAt > Date.now()) return false;
+  if (mintReads.has(cleanMint)) return false;
+  return mintReads.size >= MAX_PENDING_MINT_READS;
+}
+
 export async function fetchSolanaMintOnChainIntel(
   mint: string
 ): Promise<SolanaMintOnChainIntel> {
@@ -337,12 +381,47 @@ export async function fetchSolanaMintOnChainIntel(
     return cached.data;
   }
 
+  // Always reuse an in-flight read BEFORE checking pending capacity.
   const active = mintReads.get(cleanMint);
   if (active) return active;
+
+  // Never evict a running in-flight promise when at capacity.
+  if (mintReads.size >= MAX_PENDING_MINT_READS) {
+    const rpcCandidates = resolveSolanaRpcCandidates(process.env.SOLANA_RPC_URL);
+    return {
+      mint: cleanMint,
+      ok: false,
+      rpcStatus: "error",
+      tokenProgram: "unknown",
+      programOwner: null,
+      decimals: null,
+      rawSupply: null,
+      supplyUi: null,
+      isInitialized: false,
+      mintAuthority: null,
+      freezeAuthority: null,
+      extensions: emptyExtensions(),
+      permanentDelegate: null,
+      transferFeeBasisPoints: null,
+      transferFeeBps: null,
+      maximumFee: null,
+      transferHook: null,
+      mintCloseAuthority: null,
+      top5SupplyPct: null,
+      top10SupplyPct: null,
+      largestAccounts: [],
+      largestAccountsStatus: "unavailable",
+      slot: null,
+      rpcHost: getSanitizedHost(rpcCandidates[0]),
+      error: "Mint verification at capacity (503)",
+      fetchedAt: new Date().toISOString(),
+    };
+  }
+
   const pending = loadMintIntel(cleanMint).finally(() => {
     if (mintReads.get(cleanMint) === pending) mintReads.delete(cleanMint);
   });
-  setBoundedMap(mintReads, cleanMint, pending, 128);
+  mintReads.set(cleanMint, pending);
   return pending;
 }
 
@@ -394,15 +473,31 @@ async function loadMintIntel(cleanMint: string): Promise<SolanaMintOnChainIntel>
   const decimals = typeof parsedInfo?.decimals === "number" && Number.isInteger(parsedInfo.decimals)
     && parsedInfo.decimals >= 0 && parsedInfo.decimals <= 18 ? parsedInfo.decimals : null;
   const rawSupply = toNonEmptyString(parsedInfo?.supply);
+  const validRawSupply = rawSupply !== null && /^\d+$/.test(rawSupply);
   const supplyUi =
-    rawSupply !== null && decimals !== null
+    validRawSupply && decimals !== null
       ? rawAmountToUi(rawSupply, decimals)
       : null;
 
   const extensions = parseToken2022Extensions(parsedInfo?.extensions);
+  const infoRecord =
+    parsedInfo && typeof parsedInfo === "object"
+      ? (parsedInfo as Record<string, unknown>)
+      : undefined;
+  const mintAuth = parseAuthorityField(infoRecord, "mintAuthority");
+  const freezeAuth = parseAuthorityField(infoRecord, "freezeAuthority");
 
-  const ok = Boolean(accountRes.ok && acc?.data?.parsed?.type === "mint" && parsedInfo &&
-    (owner === TOKEN_PROGRAM_ID || owner === TOKEN_2022_PROGRAM_ID));
+  const ok = Boolean(
+    accountRes.ok &&
+    acc?.data?.parsed?.type === "mint" &&
+    parsedInfo &&
+    (owner === TOKEN_PROGRAM_ID || owner === TOKEN_2022_PROGRAM_ID) &&
+    parsedInfo.isInitialized === true &&
+    decimals !== null &&
+    validRawSupply &&
+    mintAuth.valid &&
+    freezeAuth.valid
+  );
   const shares = indexed?.ok && indexed.slot && ok
     ? supplyShares(indexed.value, rawSupply, decimals) : null;
   const code = indexed?.errorCode;
@@ -418,11 +513,11 @@ async function loadMintIntel(cleanMint: string): Promise<SolanaMintOnChainIntel>
     tokenProgram,
     programOwner: owner,
     decimals,
-    rawSupply,
+    rawSupply: validRawSupply ? rawSupply : null,
     supplyUi,
     isInitialized: parsedInfo?.isInitialized === true,
-    mintAuthority: toNonEmptyString(parsedInfo?.mintAuthority),
-    freezeAuthority: toNonEmptyString(parsedInfo?.freezeAuthority),
+    mintAuthority: mintAuth.value,
+    freezeAuthority: freezeAuth.value,
     extensions,
     permanentDelegate: extensions.permanentDelegate,
     transferFeeBasisPoints: transferFeeBps,
@@ -829,7 +924,13 @@ async function verifiedDecimals(mint: string, hint?: number) {
   const cached = onChainCache.get(mint);
   const rpc = cached && cached.expiresAt > Date.now() ? cached.data :
     registered === undefined ? await fetchSolanaMintOnChainIntel(mint).catch(() => null) : null;
-  const decimals = rpc?.ok && rpc.mint === mint ? (rpc.isInitialized ? rpc.decimals : null) : registered;
+  const rpcValidMint = Boolean(
+    rpc &&
+    rpc.mint === mint &&
+    rpc.isInitialized &&
+    (rpc.programOwner === TOKEN_PROGRAM_ID || rpc.programOwner === TOKEN_2022_PROGRAM_ID)
+  );
+  const decimals = rpcValidMint ? rpc!.decimals : registered;
   if (decimals == null || !Number.isInteger(decimals) || decimals < 0 || decimals > 18 ||
       (registered !== undefined && registered !== decimals)) {
     throw new MissingMintDecimals();

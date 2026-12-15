@@ -120,7 +120,9 @@ async function readBatch(pools: Pool[]) {
   return (await Promise.all(chunks)).flat();
 }
 
-const cache = new Map<string, { at: number; result: Promise<PoolCheck | null> }>();
+const MAX_PENDING_CLMM = 128;
+const completedCache = new Map<string, { at: number; value: PoolCheck }>();
+const pendingReads = new Map<string, { at: number; promise: Promise<PoolCheck | null> }>();
 const key = (p: Pool) => [p.address, p.baseMint, p.quoteMint, p.dexId].join("/");
 
 /** Share a bounded RPC batch between discovery and pool detail. No per-slider calls. */
@@ -128,21 +130,47 @@ export async function clmmAccounts(pools: Pool[]) {
   const now = Date.now();
   const jobs = new Map<string, Promise<PoolCheck | null>>();
   const missing: Pool[] = [];
+  const seenMissing = new Set<string>();
   for (const pool of pools.filter(p => clmmVenue(p.dexId)).slice(0, 18)) {
-    const existing = cache.get(key(pool));
-    if (existing && fresh(existing.at, now, 60_000)) jobs.set(key(pool), existing.result);
-    else missing.push(pool);
+    const k = key(pool);
+    // 1. Always reuse a fresh in-flight read BEFORE checking pending capacity.
+    const inFlight = pendingReads.get(k);
+    if (inFlight && fresh(inFlight.at, now, 60_000)) {
+      jobs.set(k, inFlight.promise);
+      continue;
+    }
+    // 2. Reuse a fresh settled result from completedCache.
+    const settled = completedCache.get(k);
+    if (settled && fresh(settled.at, now, 60_000)) {
+      jobs.set(k, Promise.resolve(settled.value));
+      continue;
+    }
+    // 3. Admit new in-flight keys only while strictly below capacity; NEVER evict active promises.
+    const replacesExpiredSameKey = Boolean(inFlight && !fresh(inFlight.at, now, 60_000));
+    if (!seenMissing.has(k) && (replacesExpiredSameKey || pendingReads.size + missing.length < MAX_PENDING_CLMM)) {
+      seenMissing.add(k);
+      missing.push(pool);
+    }
   }
   if (missing.length) {
     const batch = readBatch(missing);
     missing.forEach((pool, index) => {
       const k = key(pool);
-      const result = batch.then(values => {
-        const val = values[index] ?? null;
-        if (val === null && cache.get(k)?.result === result) cache.delete(k);
-        return val;
-      });
-      setBoundedMap(cache, k, { at: now, result }, 128);
+      const result = batch
+        .then(values => {
+          const val = values[index] ?? null;
+          if (val !== null) {
+            const existing = completedCache.get(k);
+            if (!existing || val.clmmObservation.observedAt >= existing.at) {
+              setBoundedMap(completedCache, k, { at: val.clmmObservation.observedAt, value: val }, 128);
+            }
+          }
+          return val;
+        })
+        .finally(() => {
+          if (pendingReads.get(k)?.promise === result) pendingReads.delete(k);
+        });
+      pendingReads.set(k, { at: now, promise: result });
       jobs.set(k, result);
     });
   }

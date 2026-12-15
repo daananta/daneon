@@ -127,12 +127,14 @@ export function buildJupiterSwapStep(params: {
   toAsset: string;
   cursorId: string;
   amtFormula: string;
+  tokenAmountFormula?: string;
+  tokenAmountUnit?: string;
   condFormula?: string;
   fundingSource: "wallet" | "prior-step" | "borrowed";
   isVi: boolean;
   legId?: string;
 }): { step: GenUiExecutionStepSpec; contract: StepIOContract } {
-  const { id, fromAsset, toAsset, cursorId, amtFormula, condFormula, fundingSource, isVi, legId } = params;
+  const { id, fromAsset, toAsset, cursorId, amtFormula, tokenAmountFormula, tokenAmountUnit, condFormula, fundingSource, isVi, legId } = params;
   const resolveMint = params.resolveMint ?? resolveKnownMint;
   const inMint = resolveMint(fromAsset);
   const outMint = resolveMint(toAsset);
@@ -148,6 +150,8 @@ export function buildJupiterSwapStep(params: {
       inputSymbol: fromAsset,
       outputSymbol: toAsset,
       amountFormula: amtFormula,
+      ...(tokenAmountFormula ? { tokenAmountFormula } : {}),
+      ...(tokenAmountUnit ? { tokenAmountUnit } : {}),
       ...(condFormula ? { conditionFormula: condFormula } : {}),
       fundingSource,
       ...(cursorId !== WALLET_ROOT_NODE_ID ? { dependsOnStepId: cursorId, dependsOnStepIds: [cursorId] } : {}),

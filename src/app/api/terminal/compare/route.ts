@@ -555,7 +555,10 @@ export async function GET(request: NextRequest) {
   const cached = compareCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return NextResponse.json(cached.data, {
-      headers: { "Cache-Control": "public, s-maxage=15, stale-while-revalidate=30" },
+      headers: {
+        "Cache-Control": "public, s-maxage=15, stale-while-revalidate=30",
+        "X-Server-Time-Ms": String(Date.now()),
+      },
     });
   }
 
@@ -597,13 +600,18 @@ async function compareResponse(cacheKey: string, selected: string[], validPreset
       return NextResponse.json(data, { headers: { "Cache-Control": "no-store" } });
     }
     if (isOwner) {
+      const originMs = Date.parse(data.fetchedAt);
+      const baseMs = Number.isFinite(originMs) ? originMs : Date.now();
       setBoundedMap(compareCache, cacheKey, {
         data,
-        expiresAt: Date.now() + CACHE_TTL_MS,
+        expiresAt: baseMs + CACHE_TTL_MS,
       });
     }
     return NextResponse.json(data, {
-      headers: { "Cache-Control": "public, s-maxage=15, stale-while-revalidate=30" },
+      headers: {
+        "Cache-Control": "public, s-maxage=15, stale-while-revalidate=30",
+        "X-Server-Time-Ms": String(Date.now()),
+      },
     });
   } catch (err) {
     return NextResponse.json(

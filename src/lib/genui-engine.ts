@@ -2359,21 +2359,21 @@ export function evaluateGenUiApp(
   const executionSteps: EvaluatedExecutionStep[] = blockReplayActions ? [] : (spec.executionSteps ?? []).map(
     (step) => {
       const rawAmt = ev(`exec.${step.id}.amount`, step.amountFormula, scope);
-      const amountUsd = Math.max(0, Math.round(rawAmt * 100) / 100);
-      const tokenAmountUi = step.tokenAmountFormula
-        ? Math.max(
-            0,
-            Math.round(ev(`exec.${step.id}.tokenAmount`, step.tokenAmountFormula, scope) * 10_000) /
-              10_000,
-          )
+      const amountUsd = Number.isFinite(rawAmt) && rawAmt > 0 ? rawAmt : 0;
+      const rawTokenAmt = step.tokenAmountFormula
+        ? ev(`exec.${step.id}.tokenAmount`, step.tokenAmountFormula, scope)
         : undefined;
-      const collateralAmountUsd = step.collateralAmountFormula
-        ? Math.max(
-            0,
-            Math.round(ev(`exec.${step.id}.collateralAmount`, step.collateralAmountFormula, scope) * 100) /
-              100,
-          )
+      const tokenAmountUi =
+        rawTokenAmt !== undefined
+          ? (Number.isFinite(rawTokenAmt) && rawTokenAmt > 0 ? rawTokenAmt : 0)
+          : undefined;
+      const rawCollateralAmt = step.collateralAmountFormula
+        ? ev(`exec.${step.id}.collateralAmount`, step.collateralAmountFormula, scope)
         : undefined;
+      const collateralAmountUsd =
+        rawCollateralAmt !== undefined
+          ? (Number.isFinite(rawCollateralAmt) && rawCollateralAmt > 0 ? rawCollateralAmt : 0)
+          : undefined;
       const rangeLowPct = step.rangeLowFormula
         ? Math.round(Math.abs(ev(`exec.${step.id}.rangeLow`, step.rangeLowFormula, scope)) * 100) / 100
         : undefined;

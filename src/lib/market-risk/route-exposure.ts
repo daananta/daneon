@@ -4,7 +4,7 @@ import { USDC_MINT } from "../solana-assets";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import type { JupiterRouteHop } from "@/lib/solana-onchain";
 import type { RoutePoolEvidence } from "./liquidity-flow";
-import { fresh, MARKET } from "./policy";
+import { estimateFresh, fresh, MARKET } from "./policy";
 
 export type Hop = Pick<JupiterRouteHop, "ammKey" | "inputMint" | "outputMint" | "dexLabel" | "inAmount" | "outAmount">;
 export interface Legs {
@@ -25,6 +25,7 @@ export function routeKeys(rows: readonly Legs[], selected: string, mint: string)
 export function matchRoute(hops: readonly Hop[] | undefined, pools: readonly RoutePoolEvidence[], now: number) {
   return (hops ?? []).map(hop => {
     const pool = pools.find(p => p.address === hop.ammKey && fresh(p.observedAt, now) &&
+      (!p.estimate || estimateFresh(p.estimate, now)) &&
       ((p.base === hop.inputMint && p.quote === hop.outputMint) ||
        (p.base === hop.outputMint && p.quote === hop.inputMint))) ?? null;
     return { hop, pool };
@@ -54,7 +55,7 @@ export type SellExposure = { complete: boolean; pools: PoolShare[]; peak: PoolSh
 /** Allocate the original USDC notional along the reverse quote. A junction
  * splits in proportion to actual input atoms, not Jupiter's rounded percent.
  * Never add sequential hops together as if they were independent orders. */
-export function sellExposure({ entry, exit }: Legs, hops: Matched, allowEstimate = false): SellExposure | null {
+export function sellExposure({ entry, exit }: Legs, hops: Matched, allowEstimate = false, now?: number): SellExposure | null {
   if (!entry || entry.inputMint !== USDC_MINT || !entry.outputMint || !positiveAtoms(entry.inAmount) ||
       !positiveAtoms(entry.outAmount) || !positiveAtoms(exit?.returnedRaw) || !hops.length || hops.length > 64) return null;
   const pending = new Map<string, Matched>();
@@ -87,7 +88,7 @@ export function sellExposure({ entry, exit }: Legs, hops: Matched, allowEstimate
       next.usd = next.usd.add(usd);
       flows.set(hop.outputMint, next);
       incoming.set(hop.outputMint, incoming.get(hop.outputMint)! - 1);
-      if (!hasReserve(pool) || (pool.estimate && !allowEstimate)) {
+      if (!hasReserve(pool) || (pool.estimate && (!allowEstimate || (now !== undefined && !estimateFresh(pool.estimate, now))))) {
         complete = false;
         continue;
       }

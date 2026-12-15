@@ -153,9 +153,9 @@ export function TerminalPanel({
     isError,
     error,
     refetch,
+    poolPriceAt: priceAt,
+    poolPriceStale: stalePrice,
   } = usePoolFull(pool.address, true);
-  const stalePrice = Boolean(isError || poolFullData?.stale);
-  const priceAt = poolFullData?.fetchedAt ?? null;
 
   useEffect(() => {
     if (!isError || !error) {
@@ -226,7 +226,7 @@ export function TerminalPanel({
             livePriceUsd={liveTick.priceUsd}
             liveTickDirection={liveTick.direction}
             updatedAt={priceAt}
-            isStale={isError || poolFullData?.stale}
+            isStale={stalePrice}
           />
         </div>
         {headerActions && (

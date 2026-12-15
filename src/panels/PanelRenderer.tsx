@@ -68,6 +68,7 @@ export interface PanelRendererProps {
   onOpenExecutionFlow?: (nodeId: string) => void;
   onApplyAmountToSwap?: import("@/terminal/swap-prefill").ApplyUsdcBuy;
   onRunPrompt?: (prompt: string) => void;
+  onRefreshPlan?: (prompt: string, target: import("@/lib/genui/types").RefreshPlanTarget) => void;
   onOpenPortfolio?: () => void;
   walletAddress?: string | null;
   walletProvider?: SolanaInjectedProvider | null;
@@ -98,6 +99,7 @@ export function PanelRenderer({
   onOpenExecutionFlow,
   onApplyAmountToSwap,
   onRunPrompt,
+  onRefreshPlan,
   onOpenPortfolio,
   walletAddress,
   walletProvider,
@@ -209,6 +211,7 @@ export function PanelRenderer({
           }
           onApplyAmountToSwap={onApplyAmountToSwap}
           onRunPrompt={onRunPrompt}
+          onRefreshPlan={onRefreshPlan}
           onOpenPortfolio={onOpenPortfolio}
           walletAddress={walletAddress}
           walletProvider={walletProvider}
@@ -230,6 +233,8 @@ export function PanelRenderer({
           onFocusNode={onFocusNode}
           onApplyAmountToSwap={onApplyAmountToSwap}
           onOpenPortfolio={onOpenPortfolio}
+          onRunPrompt={onRunPrompt}
+          onRefreshPlan={onRefreshPlan}
         />
       );
 

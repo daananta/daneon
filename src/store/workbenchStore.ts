@@ -77,6 +77,8 @@ export interface WorkbenchStoreState {
   strategyRuns: StrategyRunRecord[];
   coingeckoModeLabel: CoingeckoModeLabel;
   walletRefreshSeq: number;
+  workspaceSessionId: number;
+  retiredNodeIds: string[];
   hydrated: boolean;
 
   setGraph: (
@@ -109,6 +111,7 @@ export interface WorkbenchStoreState {
   requestWalletRefresh: () => void;
   setSavedWorkspaces: (workspaces: SavedWorkspaceRecord[]) => boolean;
   setActiveWorkspaceName: (name: string) => void;
+  bumpWorkspaceSession: () => void;
   hydrateFromStorage: () => void;
 }
 
@@ -589,6 +592,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
   strategyRuns: [],
   coingeckoModeLabel: "CoinGecko API",
   walletRefreshSeq: 0,
+  workspaceSessionId: 1,
+  retiredNodeIds: [],
   hydrated: false,
 
   setGraph: (next) => {
@@ -618,13 +623,17 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
   },
 
   removeNode: (nodeId) => {
-    const { graph: prev, selectedNodeId } = get();
+    const { graph: prev, selectedNodeId, retiredNodeIds: prevRetired } = get();
     const nodes = prev.nodes.filter((n) => n.id !== nodeId);
     if (nodes.length === prev.nodes.length) return;
     const edges = prev.edges.filter((e) => e.source !== nodeId && e.target !== nodeId);
     const nextGraph: WhiteboardGraphState = { nodes, edges };
+    const retiredNodeIds = prevRetired.includes(nodeId)
+      ? prevRetired
+      : [...prevRetired.slice(-255), nodeId];
     set({
       graph: nextGraph,
+      retiredNodeIds,
       selectedNodeId: selectedNodeId === nodeId ? null : selectedNodeId,
     });
     writeStorageJson(
@@ -753,6 +762,12 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
   },
 
   setActiveWorkspaceName: (name) => set({ activeWorkspaceName: name }),
+
+  bumpWorkspaceSession: () =>
+    set((s) => ({
+      workspaceSessionId: s.workspaceSessionId + 1,
+      retiredNodeIds: [],
+    })),
 
   hydrateFromStorage: () => {
     const storage = getStorage();

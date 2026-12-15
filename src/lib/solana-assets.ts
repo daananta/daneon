@@ -86,6 +86,11 @@ const dollarPegs = ["USDC", "USDT", "PYUSD", "USDS", "USDG", "FDUSD"] as const;
 export const USD_PEGGED_SYMBOLS: ReadonlySet<string> = new Set(dollarPegs);
 export const USD_PEGGED_MINTS = mintsFor(dollarPegs);
 export const NON_USD_FIAT_MINTS: ReadonlySet<string> = new Set([EURC_MINT]);
+
+/** Exact closed ±0.005 USD peg band [0.995, 1.005], avoiding binary64 subtraction drift at 0.995. */
+export function isWithinStablePeg(priceUsd: number): boolean {
+  return Number.isFinite(priceUsd) && priceUsd >= 0.995 && priceUsd <= 1.005;
+}
 export const STABLE_PORTFOLIO_MINTS: ReadonlySet<string> = new Set([...USD_PEGGED_MINTS, ...NON_USD_FIAT_MINTS]);
 export const STABLE_PORTFOLIO_SYMBOLS: ReadonlySet<string> = new Set([...USD_PEGGED_SYMBOLS, "EURC"]);
 

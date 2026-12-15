@@ -11,7 +11,15 @@ const params = ticketParams(intent, 6, 6, 12000.1, 25);
 
 function read(change: Record<string, unknown>, signal = new AbortController().signal) {
   const quote = { ...entry, observedAt: Date.now(), network: "solana", inputDecimals: 6, dexLabels: ["Meteora"], ...change };
-  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ quote, fetchedAt: new Date(quote.observedAt).toISOString() })));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json(
+        { quote, fetchedAt: new Date(quote.observedAt).toISOString() },
+        { headers: { Date: new Date(Date.now()).toUTCString() } },
+      ),
+    ),
+  );
   return readTicketQuote(params, signal);
 }
 afterEach(() => vi.unstubAllGlobals());

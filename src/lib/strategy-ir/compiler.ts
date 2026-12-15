@@ -1,4 +1,5 @@
 import { clmmVenue, verifiedClmm } from "@/lib/market-risk/pool-fees";
+import { isWithinStablePeg, USD_PEGGED_MINTS } from "@/lib/solana-assets";
 import type { ProjectionReason } from "./execution-availability";
 import { retainedFraction, shareFraction } from "./allocation";
 import type {
@@ -16,7 +17,11 @@ import {
 } from "./computed-compactor";
 import { precomputeWalletDerivedBudgets } from "./computed-inline";
 import { runEconomicInvariantGuard } from "./economic-guard";
-import { executionBinding } from "./execution-availability";
+import {
+  executionBinding,
+  hasMissingRequiredStepMint,
+  hasStablePegIssue,
+} from "./execution-availability";
 import { clampNum, MissingMarketEvidence, resolveAssetPriceExpr, stableMark, stableMarkText } from "./formula-helpers";
 import { compileClmmLpLeg } from "./legs/clmm-lp";
 import { compileDcaLeg } from "./legs/dca";
@@ -98,8 +103,14 @@ export function compileStrategyIR(
 
   const replaySpot = replaySpotCapitalExpr(ir, primary.pool);
   const isTokenDenom = ir.capital.denomination === "token";
+  const allEvidencePools = [
+    primary.pool,
+    ...evidence.pools,
+    ...Object.values(evidence.poolsByMint ?? {}),
+  ].filter((p): p is NonNullable<typeof p> => Boolean(p));
+  const stableMarkPools = replaySpot !== undefined && primary.pool ? [primary.pool] : allEvidencePools;
   const mark = isStableAsset(ir.capital.symbol)
-    ? stableMark(ir.capital.symbol, replaySpot !== undefined && primary.pool ? [primary.pool] : poolBySymbol.values(), now) : undefined;
+    ? stableMark(ir.capital.symbol, stableMarkPools, now) : undefined;
   if (isTokenDenom) {
     const qtyDef = ir.capital.amount;
     const qtyStep = qtyDef >= 10 && Number.isInteger(qtyDef) ? 1 : Math.min(0.1, qtyDef);
@@ -147,9 +158,11 @@ export function compileStrategyIR(
 
   // Exact wallet weight conservation (N-1 sliders + 1 exact residual -> drag-to-0 prunes branch cleanly)
   const legBudgetVarById = new Map<string, string>();
+  const walletTokenQtyExprById = new Map<string, string>();
   const legRetainedBudgetVarById = new Map<string, string>();
   if (walletLegs.length === 1) {
     legBudgetVarById.set(walletLegs[0].id, "capitalUsd");
+    if (isTokenDenom) walletTokenQtyExprById.set(walletLegs[0].id, "capitalQty");
   } else if (walletLegs.length >= 2) {
     const prevEffKeys: string[] = [];
     for (let i = 0; i < walletLegs.length; i += 1) {
@@ -172,6 +185,7 @@ export function compileStrategyIR(
       prevEffKeys.push(effKey);
       globalComputed.push({ key: budKey, formula: `capitalUsd * (${effKey} / 100)` });
       legBudgetVarById.set(wLeg.id, budKey);
+      if (isTokenDenom) walletTokenQtyExprById.set(wLeg.id, `capitalQty * (${effKey} / 100)`);
     }
   }
   precomputeWalletDerivedBudgets({ sortedLegs, downstreamShareByLegId, legBudgetVarById, legRetainedBudgetVarById, globalComputed });
@@ -213,6 +227,7 @@ export function compileStrategyIR(
       totalEquityExpr: "capitalUsd",
       compiledById,
       legBudgetVarById,
+      walletTokenQtyExprById,
       legRetainedBudgetVarById,
       hasWalletFanOut,
       repayTriggerByBorrowId,
@@ -320,6 +335,7 @@ export function compileStrategyIR(
   const lowered = lowerExecutionPlan({
     ir, isVi, steps: rawSteps, edges: rawEdges, contracts: rawContracts,
     totalEquityExpr: "capitalUsd", hasWalletFanOut, resolveMint,
+    walletTokenQtyExprById,
   });
   const auditOnly = ir.mode === "token-audit" && poolBySymbol.get(primary.symbol.toUpperCase())?.baseMint !== primary.mint;
   const lpIds = new Set(sortedLegs.filter(l => l.kind === "clmm-lp").map(l => l.id));
@@ -330,9 +346,24 @@ export function compileStrategyIR(
     ? { executionSteps: [], executionEdges: [] }
     : finalizeExecutionStepsAndEdges(lowered.steps, lowered.edges);
   const markets = [primary.pool, ...evidence.pools];
+  const planStableMints = new Set<string>();
+  if (mark?.mint && USD_PEGGED_MINTS.has(mark.mint)) planStableMints.add(mark.mint);
+  for (const s of executionSteps) {
+    if (s.inputMint && USD_PEGGED_MINTS.has(s.inputMint)) planStableMints.add(s.inputMint);
+    if (s.outputMint && USD_PEGGED_MINTS.has(s.outputMint)) planStableMints.add(s.outputMint);
+    if (s.secondaryInputMint && USD_PEGGED_MINTS.has(s.secondaryInputMint)) planStableMints.add(s.secondaryInputMint);
+  }
+  const execAddrs = new Set<string>(
+    [primary.pool?.address, ...executionSteps.map(s => s.poolAddress)].filter((a): a is string => Boolean(a)),
+  );
+  for (const p of stableMarkPools) {
+    if (!execAddrs.has(p.address)) continue;
+    if (USD_PEGGED_MINTS.has(p.baseMint)) planStableMints.add(p.baseMint);
+    if (USD_PEGGED_MINTS.has(p.quoteMint)) planStableMints.add(p.quoteMint);
+  }
   let projectionOnly: ProjectionReason | undefined;
-  if (auditOnly) projectionOnly = "identity";
-  else if (mark && Math.abs(mark.usd - 1) > 0.005) projectionOnly = "funding";
+  if (auditOnly || executionSteps.some(hasMissingRequiredStepMint)) projectionOnly = "identity";
+  else if ((mark && (!isWithinStablePeg(mark.usd) || mark.conflict)) || hasStablePegIssue(planStableMints, stableMarkPools)) projectionOnly = "funding";
   else if (spendsLp) projectionOnly = "lp-output";
   else if (executionSteps.length !== lowered.steps.length || executionEdges.length !== lowered.edges.length) projectionOnly = "coverage";
   else if (sortedLegs.some(l => l.kind === "borrow" && (l.loopIterations ?? 1) > 1)) projectionOnly = "loop";

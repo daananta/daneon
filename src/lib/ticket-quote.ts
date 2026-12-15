@@ -1,5 +1,5 @@
 import Decimal from "decimal.js";
-import { normalizeServerTimestamp, parseHttpDateMs } from "./clock-skew";
+import { parseServerClock, resolveServerTimestamp } from "./clock-skew";
 import { USDC_MINT } from "./solana-assets";
 import type { JupiterLiveQuote, JupiterLiveQuoteBundle } from "./solana-onchain";
 import { matchesExactIn, type SwapIntent } from "./swap-intent";
@@ -65,7 +65,7 @@ export function plannerBuyQuote(bundle: JupiterLiveQuoteBundle | null | undefine
 
 export async function readTicketQuote(query: string, signal: AbortSignal) {
   const response = await fetch("/api/jupiter-quote?" + query, { signal, cache: "no-store" });
-  const data: { quote?: JupiterLiveQuote; error?: string; fetchedAt?: string } | null = await response.json();
+  const data: { quote?: JupiterLiveQuote; error?: string; fetchedAt?: string; serverNowMs?: number } | null = await response.json();
   signal.throwIfAborted();
   const quote = data?.quote;
   if (!response.ok || !quote) throw new Error(data?.error || "Jupiter quote unavailable");
@@ -85,12 +85,19 @@ export async function readTicketQuote(query: string, signal: AbortSignal) {
   const noRoute = quote.source === "amm-fallback" && quote.outAmount === "0" &&
     Array.isArray(quote.routePlan) && quote.routePlan.length === 0;
   if (!matches || (!noRoute && !isLiveTicketQuote(quote, intent))) throw new Error("Unexpected Jupiter quote for this order");
-  // Validate the two server timestamps before translating either into client time.
+  // Validate the two server timestamps on the server clock BEFORE translating into client time.
   const rawFetchedMs = typeof data?.fetchedAt === "string" ? Date.parse(data.fetchedAt) : NaN;
   if (!Number.isFinite(rawFetchedMs) || quote.observedAt !== rawFetchedMs) {
-    return observedQuote(quote, data?.fetchedAt);
+    throw new Error("Stale or inconsistent quote timestamp");
   }
-  const serverNowMs = parseHttpDateMs(response);
-  const normMs = normalizeServerTimestamp(quote.observedAt, serverNowMs, Date.now(), true);
-  return observedQuote({ ...quote, observedAt: normMs }, new Date(normMs).toISOString());
+  const clock = parseServerClock(response, data?.serverNowMs);
+  const resolved = resolveServerTimestamp(quote.observedAt, clock, Date.now(), {
+    allowFastClient: true,
+    maxAgeMs: ENTRY_QUOTE_MAX_AGE_MS,
+    requireAnchor: true,
+  });
+  if (!resolved.ok) {
+    throw new Error("Stale or inconsistent quote timestamp");
+  }
+  return observedQuote({ ...quote, observedAt: resolved.observedAt }, new Date(resolved.observedAt).toISOString());
 }

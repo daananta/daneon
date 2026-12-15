@@ -26,6 +26,7 @@ export function poolReplayPath(
 
 export const DAY_SEC = 86_400;
 export const FOUR_HOURS_SEC = 14_400;
+export const ROLLOVER_GRACE_MS = 600_000;
 /** Both feed validation and saved panels label the UTC open, not the close. */
 export function candleDateLabel(timestamp: number, step: number) {
   if (!Number.isSafeInteger(timestamp) || timestamp < 0 || timestamp >= 253402300800 || timestamp % step !== 0) return;
@@ -76,4 +77,18 @@ export function seriesError(bars: readonly OhlcvCandle[], through: number, step:
     if (bars[i].timestamp !== through - (bars.length - i) * step) return "missing-intervals";
   }
   return null;
+}
+
+/** Allow exactly a 1-candle lag for <10 minutes right after a UTC 4h/daily rollover. */
+export function seriesErrorWithGrace(
+  bars: readonly OhlcvCandle[],
+  through: number,
+  step: number,
+  now = Date.now(),
+): CandleError | null {
+  const err = seriesError(bars, through, step);
+  if (err === "stale-history" && now >= through * 1000 && now - through * 1000 < ROLLOVER_GRACE_MS) {
+    return seriesError(bars, through - step, step);
+  }
+  return err;
 }

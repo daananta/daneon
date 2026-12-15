@@ -44,6 +44,7 @@ function resolveMintForSymbol(
   explicitMint?: string,
   pool?: SolanaPool | null,
   allPools?: SolanaPool[],
+  strictV2 = false,
 ): string {
   const cleanExplicit = explicitMint?.trim();
   if (cleanExplicit && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(cleanExplicit)) {
@@ -52,14 +53,21 @@ function resolveMintForSymbol(
   const upper = symbol.trim().toUpperCase();
   if (!upper) return "";
   if (isKaminoReceiptSymbol(upper) || upper === "LP") return "";
+  if (strictV2) {
+    // V2 compiled steps already resolved all unique evidence mints; never guess an omitted unlisted mint by pool array order.
+    return KNOWN_SYMBOL_MINTS[upper] ?? "";
+  }
   if (pool?.baseSymbol.toUpperCase() === upper && pool.baseMint) {
     return pool.baseMint;
   }
   if (allPools?.length) {
-    const matched = allPools.find(
-      (p) => p.baseSymbol.toUpperCase() === upper && p.baseMint,
+    const distinctMints = new Set(
+      allPools
+        .filter((p) => p.baseSymbol.toUpperCase() === upper && p.baseMint)
+        .map((p) => p.baseMint),
     );
-    if (matched) return matched.baseMint;
+    if (distinctMints.size === 1) return distinctMints.values().next().value ?? "";
+    if (distinctMints.size > 1) return "";
   }
   return KNOWN_SYMBOL_MINTS[upper] ?? "";
 }
@@ -760,7 +768,7 @@ function buildStepDeepLink(
 
 function roundUsd(val: number, fallback: number): number {
   if (!Number.isFinite(val) || val < 0) return fallback;
-  return Math.round(val * 100) / 100;
+  return val;
 }
 
 export function buildExecutionFlowFromGenUi(params: {
@@ -769,6 +777,7 @@ export function buildExecutionFlowFromGenUi(params: {
   allPools?: SolanaPool[];
   prompt?: string;
   isVi?: boolean;
+  walletReadOnly?: boolean;
   /** Reuse only within the same render, with the same spec, slider values and market. */
   preEvaluated?: EvaluatedGenUiApp;
 }): ExecutionFlowConfig {
@@ -776,7 +785,7 @@ export function buildExecutionFlowFromGenUi(params: {
   const spec = genUiNode?.genUiApp;
 
   // Only verified, explicit steps may produce a pipeline, including its audit.
-  if (spec?.executionSteps?.length && !executionIssue(spec, pool)) {
+  if (spec?.executionSteps?.length && !executionIssue(spec, pool, undefined, { walletReadOnly: params.walletReadOnly, pools: allPools })) {
     const evaluated = params.preEvaluated ?? evaluateGenUiApp(
       spec,
       genUiNode?.genUiValues,
@@ -886,6 +895,21 @@ export function buildExecutionFlowFromGenUi(params: {
         auditTarget.mint,
         auditTarget.poolAddress,
       );
+      const irCapital = spec.strategySource?.ir.capital as
+        | { denomination?: unknown; symbol?: unknown }
+        | undefined;
+      const isTokenUsdcCapital =
+        (irCapital?.denomination === "token" &&
+          typeof irCapital.symbol === "string" &&
+          irCapital.symbol.trim().toUpperCase() === "USDC") ||
+        spec.inputs.some((inp) => inp.key === "capitalQty" && inp.unit?.trim().toUpperCase() === "USDC");
+      const auditTokenQty =
+        isTokenUsdcCapital &&
+        typeof evaluated.scope.capitalQty === "number" &&
+        Number.isFinite(evaluated.scope.capitalQty) &&
+        evaluated.scope.capitalQty > 0
+          ? evaluated.scope.capitalQty
+          : undefined;
       ssotSteps.push({
         id: "step_1_audit",
         stepNumber: nextNum++,
@@ -901,6 +925,13 @@ export function buildExecutionFlowFromGenUi(params: {
         outputSymbol: auditTarget.symbol,
         amountUsd: totalCapUsd,
         ...(capKey ? { amountFormula: capKey } : {}),
+        ...(auditTokenQty !== undefined
+          ? {
+              tokenAmountUi: auditTokenQty,
+              tokenAmountFormula: "capitalQty",
+              tokenAmountUnit: "USDC",
+            }
+          : {}),
         ...(auditTarget.poolAddress ? { poolAddress: auditTarget.poolAddress } : {}),
         slippageBps: 50,
         ...auditLink,
@@ -992,17 +1023,20 @@ export function buildExecutionFlowFromGenUi(params: {
         rawAction === "lp" && hasDegenerateLpPair
           ? `${lpBaseSym}/${effectiveLpQuoteSym}`
           : baseOutSym;
+      const strictV2Mints = spec.strategySource?.planVersion === 2;
       const inMint = resolveMintForSymbol(
         inSym,
         reconcileLpToLst ? upstreamJitoForLp?.outputMint : rawStep.inputMint,
         pool,
         allPools,
+        strictV2Mints,
       );
       const outMint = resolveMintForSymbol(
         lpBaseSym,
         reconcileLpToLst ? upstreamJitoForLp?.outputMint : rawStep.outputMint,
         pool,
         allPools,
+        strictV2Mints,
       );
       const secondaryInputSymbol =
         rawAction === "lp"
@@ -1014,6 +1048,7 @@ export function buildExecutionFlowFromGenUi(params: {
             rawStep.secondaryInputMint,
             pool,
             allPools,
+            strictV2Mints,
           )
         : undefined;
       const expectedLpDex =
@@ -1594,7 +1629,7 @@ export function resolveLiveStepMetrics(
   if (step.amountFormula) {
     const res = evaluateSafeFormula(step.amountFormula, scope);
     if (res.ok && Number.isFinite(res.value)) {
-      amountUsd = res.value >= 0 ? Math.round(res.value * 100) / 100 : 0;
+      amountUsd = res.value >= 0 ? res.value : 0;
       syncedFromGenUi = true;
     }
   }
@@ -1602,7 +1637,7 @@ export function resolveLiveStepMetrics(
   if (step.tokenAmountFormula) {
     const res = evaluateSafeFormula(step.tokenAmountFormula, scope);
     if (res.ok && Number.isFinite(res.value)) {
-      tokenAmountUi = res.value >= 0 ? Math.round(res.value * 10_000) / 10_000 : 0;
+      tokenAmountUi = res.value >= 0 ? res.value : 0;
       syncedFromGenUi = true;
     }
   }
@@ -1641,7 +1676,7 @@ export function resolveLiveStepMetrics(
       step.amountFormula.trim() === step.tokenAmountFormula.trim() &&
       spotForInput > 1.5
     ) {
-      amountUsd = Math.round(tokenAmountUi * spotForInput * 100) / 100;
+      amountUsd = tokenAmountUi * spotForInput;
     } else if (
       (tokenAmountUi === undefined || tokenAmountUi <= 0) &&
       step.amountFormula &&
@@ -1653,10 +1688,10 @@ export function resolveLiveStepMetrics(
         step.amountFormula,
       )
     ) {
-      tokenAmountUi = Math.round(amountUsd * 10_000) / 10_000;
+      tokenAmountUi = amountUsd;
       tokenAmountUnit = tokenAmountUnit || step.inputSymbol;
       if (spotForInput > 0) {
-        amountUsd = Math.round(tokenAmountUi * spotForInput * 100) / 100;
+        amountUsd = tokenAmountUi * spotForInput;
       }
     }
   }
@@ -1664,7 +1699,7 @@ export function resolveLiveStepMetrics(
   if (step.collateralAmountFormula) {
     const res = evaluateSafeFormula(step.collateralAmountFormula, scope);
     if (res.ok && Number.isFinite(res.value)) {
-      collateralAmountUsd = res.value >= 0 ? Math.round(res.value * 100) / 100 : 0;
+      collateralAmountUsd = res.value >= 0 ? res.value : 0;
       syncedFromGenUi = true;
     }
   }
@@ -1945,8 +1980,15 @@ function classifyPipelineFunding(steps: readonly PipelineFundingStep[]) {
   const executedPrepByLpId = new Map<string, Decimal>();
   for (const { step, live, alreadyExecuted } of steps) {
     if (live.active === false || !alreadyExecuted || !step.feedsLpStepId) continue;
+    const prepUsdc =
+      step.inputMint === USDC_MINT &&
+      typeof live.tokenAmountUi === "number" &&
+      Number.isFinite(live.tokenAmountUi) &&
+      live.tokenAmountUi > 0
+        ? live.tokenAmountUi
+        : live.amountUsd;
     const prepped = executedPrepByLpId.get(step.feedsLpStepId) ?? new Decimal(0);
-    executedPrepByLpId.set(step.feedsLpStepId, prepped.plus(Math.max(0, live.amountUsd)));
+    executedPrepByLpId.set(step.feedsLpStepId, prepped.plus(Math.max(0, prepUsdc)));
   }
 
   const producedMints = new Set<string>();
@@ -1980,8 +2022,16 @@ function classifyPipelineFunding(steps: readonly PipelineFundingStep[]) {
       continue;
     }
     if (isKaminoBorrowAction(step) && step.inputMint !== USDC_MINT) continue;
-    if (live.amountUsd >= 1) {
-      const remaining = new Decimal(live.amountUsd).minus(executedPrepByLpId.get(step.id) ?? 0);
+    const requiredCashForStep =
+      step.inputMint === USDC_MINT &&
+      step.actionKind !== "lp-deposit" &&
+      typeof live.tokenAmountUi === "number" &&
+      Number.isFinite(live.tokenAmountUi) &&
+      live.tokenAmountUi > 0
+        ? live.tokenAmountUi
+        : live.amountUsd;
+    if (requiredCashForStep >= 1 || live.amountUsd >= 1) {
+      const remaining = new Decimal(requiredCashForStep).minus(executedPrepByLpId.get(step.id) ?? 0);
       cash = cash.plus(Decimal.max(0, remaining));
     }
   }
@@ -2060,7 +2110,10 @@ export function computePipelineDemoFundingCheck(
 
       const heldUsdForStep = roundMicros(heldQtyForStep * unitPriceUsd);
       const usableForStep = Math.min(requiredUsd, heldUsdForStep);
-      const tokenShortfallUsd = computeMicroShortfall(requiredUsd, heldUsdForStep);
+      const tokenShortfallUsd =
+        requiredQty > 0 && heldQtyForStep >= requiredQty
+          ? 0
+          : computeMicroShortfall(requiredUsd, heldUsdForStep);
 
       totalRequiredTokenUsd += requiredUsd;
       usableHeldTokenUsd += usableForStep;

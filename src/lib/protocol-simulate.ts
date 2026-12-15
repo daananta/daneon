@@ -242,8 +242,8 @@ export function verifiedDemoSwap(
       exactAmountUi(uiAmountToRawString(outAmountUi, outputDecimals), outputDecimals) !== outAmountUi ||
       (isTokenToToken
         ? !(tokenQty !== undefined && tokenQty > 0 && inAmountUi === tokenQty && outAmountUi > 0)
-        : (!sell && inAmountUi !== amountUsd)) ||
-      (tokenQty !== undefined && inAmountUi !== tokenQty)) return null;
+        : (!sell && inAmountUi !== (tokenQty ?? amountUsd))) ||
+      (tokenQty !== undefined && (tokenQty <= 0 || inAmountUi !== tokenQty))) return null;
   return { inAmountUi, outAmountUi, inputDecimals, outputDecimals };
 }
 

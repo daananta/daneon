@@ -8,7 +8,8 @@ import {
   runAgentGenUi,
   type ConversationTurn,
 } from "@/lib/agent-genui";
-import type { PinnedElementContext } from "@/lib/genui/types";
+import type { PinnedElementContext, RefreshPlanTarget } from "@/lib/genui/types";
+import { validateStrategyIR } from "@/lib/strategy-ir/validator";
 import {
   GenUiExecutionEdgeSpecSchema,
   GenUiAppSpecSchema,
@@ -307,6 +308,39 @@ function parsePinnedTarget(raw: unknown): PinnedElementContext | undefined {
   };
 }
 
+const RefreshPlanTargetSchema = z.object({
+  nodeId: z.string().min(1).max(64).optional(),
+  specId: z.string().min(1).max(80).optional(),
+  mint: z.string().min(1).max(64).refine(isValidSolanaPubkey, "Invalid mint").optional(),
+  symbol: z.string().min(1).max(24).optional(),
+  poolAddress: z.string().min(1).max(80).refine(isValidSolanaPubkey, "Invalid poolAddress").optional(),
+  venue: z.string().min(1).max(40).optional(),
+  mode: z.enum(["token-audit", "strategy", "wallet-audit"]).optional(),
+  ir: z.unknown().optional(),
+});
+
+function parseRefreshTarget(raw: unknown): RefreshPlanTarget | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const parsed = RefreshPlanTargetSchema.safeParse(raw);
+  if (!parsed.success) return undefined;
+  let validatedIr: unknown = undefined;
+  if (parsed.data.ir !== undefined) {
+    const res = validateStrategyIR(parsed.data.ir);
+    if (!res.ir) return undefined;
+    validatedIr = res.ir;
+  }
+  return {
+    ...(parsed.data.nodeId ? { nodeId: sanitizeNodeId(parsed.data.nodeId, "node") } : {}),
+    ...(parsed.data.specId ? { specId: parsed.data.specId } : {}),
+    ...(parsed.data.mint ? { mint: parsed.data.mint } : {}),
+    ...(parsed.data.symbol ? { symbol: parsed.data.symbol } : {}),
+    ...(parsed.data.poolAddress ? { poolAddress: parsed.data.poolAddress } : {}),
+    ...(parsed.data.venue ? { venue: parsed.data.venue } : {}),
+    ...(parsed.data.mode ? { mode: parsed.data.mode } : {}),
+    ...(validatedIr ? { ir: validatedIr } : {}),
+  };
+}
+
 const DemoHoldingSchema = z.object({
   mint: z.string().min(1).max(64),
   symbol: z.string().min(1).max(24),
@@ -571,6 +605,12 @@ export async function POST(request: NextRequest) {
         status: 400, headers: { "Cache-Control": "no-store" },
       });
     }
+    const refreshTarget = parseRefreshTarget(body.refreshTarget);
+    if (body.refreshTarget != null && !refreshTarget) {
+      return NextResponse.json({ error: "Invalid refresh target. No changes applied." }, {
+        status: 400, headers: { "Cache-Control": "no-store" },
+      });
+    }
     if (request.signal.aborted) return new Response(null, { status: 499, headers: { "Cache-Control": "no-store" } });
 
     release = acquireConcurrencySlot("whiteboard-plan", 12);
@@ -586,7 +626,7 @@ export async function POST(request: NextRequest) {
       runWithSessionClientScope(scopeKey, () => runAgentGenUi({
         prompt, currentGraph, selectedNodeId, activePoolAddress, activeSpotPriceUsd,
         locale, sessionId, conversationHistory, walletAddress, demoPortfolio,
-        forceLlmRetry, pinnedTarget, signal: turn.controller.signal, onTrace,
+        forceLlmRetry, pinnedTarget, refreshTarget, signal: turn.controller.signal, onTrace,
       }));
 
     if (body.stream === true) {
@@ -608,7 +648,7 @@ export async function POST(request: NextRequest) {
             keepalive = setInterval(() => emit({ type: "keepalive" }), 15_000);
             keepalive.unref?.();
             const result = await run(step => emit({ type: "trace", step }));
-            emit({ type: "result", data: result });
+            emit({ type: "result", data: result, serverNowMs: Date.now() });
           } catch (err) {
             if (!closed && !request.signal.aborted) {
               if (!turn.isDeadlineExceeded()) console.error("[whiteboard-plan] Stream failed", sanitizeUpstreamError(err));
@@ -647,12 +687,18 @@ export async function POST(request: NextRequest) {
           "Content-Type": "application/x-ndjson; charset=utf-8",
           "Cache-Control": "no-store",
           "X-Accel-Buffering": "no",
+          "X-Server-Time-Ms": String(Date.now()),
         },
       });
     }
 
     try {
-      return NextResponse.json(await run(), { headers: { "Cache-Control": "no-store" } });
+      const payload = await run();
+      const serverNowMs = Date.now();
+      return NextResponse.json(
+        { ...payload, serverNowMs },
+        { headers: { "Cache-Control": "no-store", "X-Server-Time-Ms": String(serverNowMs) } },
+      );
     } catch (err) {
       if (turn.isDeadlineExceeded()) {
         return NextResponse.json(

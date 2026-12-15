@@ -113,7 +113,11 @@ describe("ticket quote freeze", () => {
     vi.useFakeTimers();
     const { quote } = solAuditFixture(pool, 100);
     const query = (reserve: number) => ticketParams({ ...quote, amountRaw: quote.inAmount }, 6, 9, reserve, 25);
-    const response = () => Response.json({ fetchedAt: new Date(quote.observedAt).toISOString(), quote });
+    const response = () =>
+      Response.json(
+        { fetchedAt: new Date(quote.observedAt).toISOString(), quote },
+        { headers: { Date: new Date(Date.now()).toUTCString() } },
+      );
     const pending = Promise.withResolvers<Response>();
     request.mockResolvedValueOnce(response()).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(response());
     const { result, rerender } = renderHook(({ reserve, paused }) => useTicketQuote("order", query(reserve), paused),

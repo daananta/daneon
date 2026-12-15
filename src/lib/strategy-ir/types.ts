@@ -162,6 +162,8 @@ export interface LegCompileContext {
   compiledById: ReadonlyMap<string, CompiledLegFragment>;
   /** Formula for the gross USD amount allocated to each leg (pre-computed for wallet weight sliders or derived share). */
   legBudgetVarById: ReadonlyMap<string, string>;
+  /** Exact wallet-token quantity formula for wallet-funded legs when `ir.capital.denomination === "token"`. */
+  walletTokenQtyExprById?: ReadonlyMap<string, string>;
   /** Formula for the RETAINED USD valuation budget of each leg after deducting any downstream derived `sharePct`. */
   legRetainedBudgetVarById: ReadonlyMap<string, string>;
   /** True when >=2 wallet-funded legs exist (so wallet_root fans out in Y-shape). */

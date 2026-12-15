@@ -2,7 +2,7 @@ import {
   fetchJsonWithFallback, fetchRawPoolTrades, fetchRawTokenInfo, freshPoolSnapshot, getCoinGeckoApiConfig,
 } from "@/lib/coingecko";
 import { setBoundedMap } from "@/lib/rate-limit";
-import { BISON_SOL_USDC, fresh } from "./policy";
+import { BISON_SOL_USDC, estimateFresh, fresh } from "./policy";
 import { holderShare, parsePool, poolsFrom, tokenQuality, type DataRead, type PoolIdentity, type PoolObservation } from "./observations";
 import { liquidityPage, supportsEvents, type PoolEvidence, type RoutePoolEvidence } from "./liquidity-flow";
 import { sampleTrades } from "./tape";
@@ -86,7 +86,8 @@ export async function routeEvidence(addresses: string[], mint: string, exits: re
     return { ...pool, tape: trades && sampleTrades(trades, p, p.reserve) };
   }));
   const extra = await estimate;
-  if (extra && fresh(extra.observedAt, Date.now())) {
+  const checkNow = Date.now();
+  if (extra && fresh(extra.observedAt, checkNow) && estimateFresh(extra.estimate, checkNow)) {
     if (!bison) evidence.push(extra);
     else if ((bison.base === extra.base && bison.quote === extra.quote) ||
              (bison.base === extra.quote && bison.quote === extra.base)) {

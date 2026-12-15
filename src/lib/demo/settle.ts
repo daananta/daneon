@@ -26,6 +26,8 @@ export interface DemoOrder {
   run: StrategyRunRecord | null;
   timestamp: string;
   spotPool?: string;
+  walletExecution?: boolean;
+  walletLedgerReadOnly?: boolean;
 }
 
 export interface DemoSettlement {
@@ -39,11 +41,19 @@ export interface DemoSettlement {
 function validate(order: DemoOrder) {
   const { step, sim, amountUsd, run, runId } = order;
   if (order.wallet.readOnly) throw new LedgerError("Bản lưu chỉ đọc.", "Demo snapshot is read-only.");
+  const isWalletRebalance = Boolean(order.walletExecution || step.id.startsWith("step_rebal_"));
+  if (isWalletRebalance && (order.walletLedgerReadOnly || Object.keys(order.wallet.positions).some(k => k.startsWith("defi:")))) {
+    throw new LedgerError(
+      "Ví đang có vị thế DeFi khóa hoặc thiếu định giá — không thể tái cân bằng ví.",
+      "Wallet has locked DeFi positions or incomplete valuation — rebalance is read-only.",
+    );
+  }
   if ((step.loopIterations ?? 1) > 1) {
     throw new LedgerError("Khoản vay lặp chỉ dùng để mô phỏng.", "Looped borrowing is a projection only.");
   }
   requireQuantity(amountUsd, 6);
-  if (amountUsd < 1 && !(step.protocol === "kamino" && step.actionKind === "kamino-repay")) throw new LedgerError("Mức mô phỏng tối thiểu là $1.", "Simulation requires at least $1.");
+  const effectiveMinAmount = step.inputMint === USDC_MINT && order.tokenQty !== undefined ? Math.max(amountUsd, order.tokenQty) : amountUsd;
+  if (effectiveMinAmount < 1 && !(step.protocol === "kamino" && step.actionKind === "kamino-repay")) throw new LedgerError("Mức mô phỏng tối thiểu là $1.", "Simulation requires at least $1.");
   if (run && (new Set(run.steps.map(s => s.stepId)).size !== run.steps.length || run.id !== runId || run.tradingMode !== "demo" || run.status === "closed" ||
       run.steps.some(s => s.stepId === step.id && s.state === "executed"))) {
     throw new LedgerError("Bước đã chạy hoặc phiên không còn hiệu lực.", "Step already executed or run no longer active.");

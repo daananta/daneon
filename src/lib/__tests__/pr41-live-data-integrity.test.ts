@@ -172,7 +172,7 @@ describe("strategy pricing and translation", () => {
     const unverified = { ...pool, dexId: "meteora_dlmm" };
     const blocked = compileStrategyIR(lossBudget, evidence(unverified)).spec;
     expect(blocked.projectionOnly).toBe("venue");
-    expect(blocked.executionSteps?.find(s => s.action === "lp")?.protocol).toBe("meteora");
+    expect(blocked.executionSteps).toEqual([]);
     expect(blocked.swapTargetPoolAddress).toBeUndefined();
     expect(executionIssue(blocked, unverified)).toBe("venue");
     const verified = { ...unverified, clmmObservation: { ...pool.clmmObservation!, venue: "meteora" as const } };
@@ -397,7 +397,7 @@ describe("CoinGecko closed intervals", () => {
       data: { attributes: { ohlcv_list: offsets.map(i => [through - step * i, 100, 101, 99, 100, 500]) } },
     });
   }
-  it.each([DAY_SEC, FOUR_HOURS_SEC])("revalidates cached %is bars immediately at UTC rollover", async step => {
+  it.each([DAY_SEC, FOUR_HOURS_SEC])("applies a 10-minute 1-candle grace at UTC rollover and revalidates after grace expires (%is)", async step => {
     vi.setSystemTime(at - 1);
     const upstream = vi.fn(async (url: string) => step === FOUR_HOURS_SEC && url.includes("/ohlcv/day")
       ? candles(DAY_SEC, []) : candles(step, [4, 3, 2]));
@@ -407,7 +407,11 @@ describe("CoinGecko closed intervals", () => {
     const reads = upstream.mock.calls.length;
     expect(await load()).toEqual(first);
     expect(upstream.mock.calls).toHaveLength(reads);
+    // Within 10-minute grace window after rollover (1ms): 1-bar lag remains valid
     vi.setSystemTime(at + 1);
+    expect((await load()).unavailableReason).toBeUndefined();
+    // At 10 minutes (600_000ms): grace expires and stale-history is enforced
+    vi.setSystemTime(at + 600_000);
     expect((await load()).unavailableReason).toBe("stale-history");
     expect(upstream.mock.calls.length).toBeGreaterThan(reads);
   });
@@ -419,7 +423,7 @@ describe("CoinGecko closed intervals", () => {
     },
   );
 
-  it("keeps the pre-fetch boundary only for the request in flight across UTC midnight", async () => {
+  it("keeps the pre-fetch boundary for an in-flight request across UTC midnight and enforces stale-history after grace", async () => {
     vi.setSystemTime(at - 1);
     const through = at / 1000 - DAY_SEC;
     const upstream = vi.fn<(url: string) => Promise<Response>>(async () => {
@@ -430,6 +434,7 @@ describe("CoinGecko closed intervals", () => {
     const result = await load();
     expect(result.unavailableReason).toBeUndefined();
     expect(result.candles.map(c => c.timestamp)).toEqual([through - 3 * DAY_SEC, through - 2 * DAY_SEC, through - DAY_SEC]);
+    vi.setSystemTime(at + 600_000);
     expect((await load()).unavailableReason).toBe("stale-history");
     expect(upstream.mock.calls.map(([url]) => new URL(url).searchParams.get("before_timestamp")))
       .toEqual([String(through - 1), String(at / 1000 - 1)]);

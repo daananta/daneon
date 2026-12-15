@@ -100,7 +100,22 @@ export function stableMark(symbol: string, pools: Iterable<SolanaPool>, now = Da
   const upper = symbol.trim().toUpperCase();
   const mint = resolveKnownMint(upper === "USD" ? "USDC" : upper);
   if (!mint || !isStableAsset(upper)) throw new MissingMarketEvidence(upper);
-  const candidates = [...pools].filter(p => !p.suspiciousFlags?.length && p.address && p.baseMint !== p.quoteMint);
+  const seen = new Set<string>();
+  const candidates: SolanaPool[] = [];
+  for (const p of pools) {
+    if (!p || p.suspiciousFlags?.length || !p.address || p.baseMint === p.quoteMint) continue;
+    const key = `${p.address}:${p.baseMint}:${p.quoteMint}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    candidates.push(p);
+  }
+  const observations: Array<{
+    usd: number;
+    side: "base" | "quote";
+    address: string;
+    observedAt: number | undefined;
+    deviation: Decimal;
+  }> = [];
   for (const side of ["base", "quote"] as const) {
     for (const pool of candidates) {
       if ((side === "base" ? pool.baseMint : pool.quoteMint) !== mint) continue;
@@ -109,10 +124,37 @@ export function stableMark(symbol: string, pools: Iterable<SolanaPool>, now = Da
       if (!Number.isFinite(usd) || usd <= 0 || (pool.observation && !fresh(pool.observation.observedAt, now))) {
         throw new MissingMarketEvidence(upper);
       }
-      return { symbol: upper, mint, usd, side, address: pool.address, observedAt: pool.observation?.observedAt };
+      observations.push({
+        usd,
+        side,
+        address: pool.address,
+        observedAt: pool.observation?.observedAt,
+        deviation: new Decimal(usd).minus(1).abs(),
+      });
     }
   }
-  return { symbol: upper, mint, usd: 1, side: "assumed" as const };
+  if (!observations.length) {
+    return { symbol: upper, mint, usd: 1, side: "assumed" as const, conflict: false };
+  }
+  let chosen = observations[0];
+  let minUsd = observations[0].usd;
+  let maxUsd = observations[0].usd;
+  for (let i = 1; i < observations.length; i += 1) {
+    const obs = observations[i];
+    if (obs.usd < minUsd) minUsd = obs.usd;
+    if (obs.usd > maxUsd) maxUsd = obs.usd;
+    if (obs.deviation.gt(chosen.deviation)) chosen = obs;
+  }
+  const conflict = observations.length >= 2 && new Decimal(maxUsd).minus(minUsd).gt("0.005");
+  return {
+    symbol: upper,
+    mint,
+    usd: chosen.usd,
+    side: chosen.side,
+    address: chosen.address,
+    observedAt: chosen.observedAt,
+    conflict,
+  };
 }
 
 export function stableMarkText(mark: ReturnType<typeof stableMark>, isVi: boolean) {

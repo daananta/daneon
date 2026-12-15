@@ -4,6 +4,8 @@ import { demoPriceSources } from "@/lib/demo/positions";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useExitQuote } from "./right-panel/useExitQuote";
+import { parseServerClock, resolveServerTimestamp } from "@/lib/clock-skew";
+import { fresh, isFreshNow } from "@/lib/market-risk/policy";
 import { isLiveTicketQuote } from "@/lib/ticket-quote";
 import { effectiveFeeBps } from "@/lib/market-risk/pool-fees";
 import { useQuery } from "@tanstack/react-query";
@@ -59,6 +61,9 @@ import { PoolContractAccordion } from "./right-panel/PoolContractAccordion";
 import { SwapSettingsPopover } from "./right-panel/SwapSettingsPopover";
 import { useSwapExecution } from "./right-panel/useSwapExecution";
 import { VerdictChecklistCard } from "./right-panel/VerdictChecklistCard";
+
+const INTEL_MAX_AGE_MS = 60_000;
+const intelObservedAtByPayload = new WeakMap<SolanaIntelPayload, number>();
 
 export interface TerminalRightStatsProps {
   open?: boolean;
@@ -311,20 +316,41 @@ export function TerminalRightStats({
   const intelQuery = useQuery<SolanaIntelPayload>({
     queryKey: ["solana-intel", baseMint, poolAddress],
     enabled: Boolean(open && baseMint && poolAddress && (poolDetail || error || swapMode === "real")),
-    staleTime: 60_000,
+    staleTime: INTEL_MAX_AGE_MS,
     queryFn: async ({ signal }) => {
       const qs = new URLSearchParams({
         mint: baseMint,
         pool: poolAddress,
         symbol: baseSymbol,
       });
-      const res = await fetch(`/api/solana-intel?${qs.toString()}`, { signal });
+      const res = await fetch(`/api/solana-intel?${qs.toString()}`, { signal, cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return (await res.json()) as SolanaIntelPayload;
+      const payload = (await res.json()) as SolanaIntelPayload;
+      const clientReceivedAt = Date.now();
+      const clock = parseServerClock(res);
+      const payloadFetchedAt = (payload as SolanaIntelPayload & { fetchedAt?: string }).fetchedAt;
+      const rawFetchedMs = Date.parse(payload.onChain?.fetchedAt || payloadFetchedAt || "");
+      let observedAt = clientReceivedAt;
+      if (Number.isFinite(rawFetchedMs) && rawFetchedMs > 0) {
+        const resolved = resolveServerTimestamp(rawFetchedMs, clock, clientReceivedAt, {
+          allowFastClient: true,
+        });
+        if (!resolved.ok) {
+          throw new Error("Invalid security audit timestamp");
+        }
+        observedAt = resolved.observedAt;
+      }
+      if (payload && typeof payload === "object") {
+        intelObservedAtByPayload.set(payload, observedAt);
+      }
+      return payload;
     },
   });
 
   const solanaIntel = intelQuery.data ?? null;
+  const intelObservedAt =
+    (solanaIntel ? intelObservedAtByPayload.get(solanaIntel) : undefined) ??
+    (intelQuery.dataUpdatedAt > 0 ? intelQuery.dataUpdatedAt : null);
   const intelLoading = intelQuery.isFetching;
   const intelError =
     intelQuery.error instanceof Error
@@ -781,9 +807,33 @@ export function TerminalRightStats({
   );
 
   const requiresBuyIntel = isBuySide && baseMint !== SOL_MINT && baseMint !== USDC_MINT;
-  const intelPendingForBuy = requiresBuyIntel && intelLoading && !solanaIntel;
+  const [intelExpiryTick, setIntelExpiryTick] = useState(0);
+  useEffect(() => {
+    if (!open || !requiresBuyIntel || intelObservedAt === null) return;
+    const delay = intelObservedAt + INTEL_MAX_AGE_MS - Date.now() + 25;
+    if (delay <= 0) return;
+    const timer = window.setTimeout(() => {
+      setIntelExpiryTick((n) => n + 1);
+    }, Math.min(delay, 2_147_483_647));
+    return () => window.clearTimeout(timer);
+  }, [open, requiresBuyIntel, intelObservedAt, intelExpiryTick]);
+
+  const intelIsExpired = Boolean(
+    requiresBuyIntel &&
+      solanaIntel &&
+      !isFreshNow(intelObservedAt, INTEL_MAX_AGE_MS),
+  );
+  const refetchIntel = intelQuery.refetch;
+  useEffect(() => {
+    if (!open || !requiresBuyIntel || !solanaIntel || intelLoading) return;
+    if (intelIsExpired) {
+      void refetchIntel();
+    }
+  }, [open, requiresBuyIntel, solanaIntel, intelIsExpired, intelLoading, refetchIntel, swapAmountInput, lastFetchedAt, intelExpiryTick]);
+
+  const intelPendingForBuy = requiresBuyIntel && intelLoading && (!solanaIntel || intelIsExpired);
   const liveAuditUnavailable = swapMode === "real" && requiresBuyIntel &&
-    (intelQuery.isError || !solanaIntel || solanaIntel.onChain?.ok !== true);
+    (intelQuery.isError || !solanaIntel || solanaIntel.onChain?.ok !== true || intelIsExpired);
   const verdictTier = verdict.level;
   const dangerConfirmKey = `${swapMode}:${baseMint}:${quoteMint}:${swapAmountInput}`;
   const validEntry = !!jupiterQuote && isLiveTicketQuote(jupiterQuote, intent) &&
@@ -848,6 +898,13 @@ export function TerminalRightStats({
     jitoMev,
     canSimulateSwap,
     intelPendingForBuy,
+    isIntelExpiredForSign: () =>
+      swapMode === "real" &&
+      requiresBuyIntel &&
+      (intelObservedAt === null || !fresh(intelObservedAt, Date.now(), INTEL_MAX_AGE_MS)),
+    onRefreshExpiredIntel: () => {
+      if (!intelLoading) void refetchIntel();
+    },
     verdictTier,
     dangerConfirmKey,
     paperDangerConfirmScope,

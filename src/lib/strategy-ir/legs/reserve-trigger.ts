@@ -48,6 +48,11 @@ export function compileReserveLeg(
   const parentStepId = parentFrag?.outputStepId;
   const mint = (ctx.resolveMint ?? resolveKnownMint)(leg.asset);
 
+  const walletTokenQtyExpr =
+    leg.funding.source === "wallet" && sameOnChainAsset(leg.asset, ir.capital.symbol)
+      ? ctx.walletTokenQtyExprById?.get(leg.id)
+      : undefined;
+
   const executionSteps: GenUiExecutionStepSpec[] = [
     {
       id: entryStepId,
@@ -67,6 +72,9 @@ export function compileReserveLeg(
       inputSymbol: leg.asset,
       outputSymbol: leg.asset,
       amountFormula: budgetVar,
+      ...(walletTokenQtyExpr
+        ? { tokenAmountFormula: walletTokenQtyExpr, tokenAmountUnit: leg.asset }
+        : {}),
       fundingSource:
         leg.funding.source === "wallet"
           ? "wallet"

@@ -1,4 +1,4 @@
-import { SOL_MINT as solMint, USDC_MINT as usdcMint, CANONICAL_SOLANA_MINTS, detectTokenImpersonation } from "@/lib/solana-assets";
+import { SOL_MINT as solMint, USDC_MINT as usdcMint, CANONICAL_SOLANA_MINTS, detectTokenImpersonation, isWithinStablePeg } from "@/lib/solana-assets";
 import { fresh } from "@/lib/market-risk/policy";
 import { executionBinding } from "@/lib/strategy-ir/execution-availability";
 import { STABLE_MINTS } from "@/lib/wallet-ledger";
@@ -350,7 +350,7 @@ export function buildWalletSurgerySpec(
   const debitUsd = isStableTreasury ? s0 : isGoldTreasury ? g0 : sellableUsd;
   const holding = rows.find(h => h.mint === debitMint);
   const fundingMismatch = !holding || !(debitUsd > 0) || Math.abs(holding.valueUsd - debitUsd) > 0.005001 ||
-    (isStableTreasury && rows.some(h => STABLE_MINTS.has(h.mint) && (h.mint !== usdcMint || Math.abs(h.priceUsd - 1) > 0.005))) ||
+    (isStableTreasury && rows.some(h => STABLE_MINTS.has(h.mint) && (h.mint !== usdcMint || !isWithinStablePeg(h.priceUsd)))) ||
     (isGoldTreasury && rows.some(h => CANONICAL_SOLANA_MINTS.PAXG.has(h.mint) && h.mint !== paxgMint));
   const needsSol = isStableTreasury || isGoldTreasury;
   const identityMismatch = !paxgMint || paxgPool?.baseSymbol.toUpperCase() !== "PAXG" ||

@@ -190,10 +190,23 @@ export function buildStrategyWidgets(params: {
     const slippage = verdict.checks.find(c => c.id === "slippage");
     let msg = summaryDetails || (isVi ? slippage?.detailVi : slippage?.detailEn) ||
       (isVi ? "Xem chi tiết kiểm tra." : "See checklist details.");
-    const oc = evidence.risk?.mint === primary.mint && evidence.risk.onChain?.ok
-      ? evidence.risk.onChain
-      : null;
-    if (oc && oc.mint === primary.mint && oc.mintAuthority === null && oc.freezeAuthority === null && !/mint\/freeze/i.test(msg)) {
+    const rawOc = evidence.risk?.mint === primary.mint ? evidence.risk.onChain : null;
+    const oc =
+      rawOc &&
+      rawOc.ok === true &&
+      rawOc.isInitialized === true &&
+      rawOc.mint === primary.mint &&
+      typeof rawOc.decimals === "number" &&
+      Number.isInteger(rawOc.decimals) &&
+      rawOc.decimals >= 0 &&
+      rawOc.decimals <= 18 &&
+      Object.hasOwn(rawOc, "mintAuthority") &&
+      Object.hasOwn(rawOc, "freezeAuthority") &&
+      (rawOc.mintAuthority === null || typeof rawOc.mintAuthority === "string") &&
+      (rawOc.freezeAuthority === null || typeof rawOc.freezeAuthority === "string")
+        ? rawOc
+        : null;
+    if (oc && oc.mintAuthority === null && oc.freezeAuthority === null && !/mint\/freeze/i.test(msg)) {
       const status = isVi ? " · Mint/Freeze: Đã hủy" : " · Mint/Freeze: Revoked";
       msg = clipConcise(msg, 240 - status.length) + status;
     }

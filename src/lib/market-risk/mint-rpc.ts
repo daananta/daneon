@@ -32,11 +32,15 @@ type Reading<T> = {
   errorCode: number | null; errorMessage: string | null;
 };
 
-type Snapshot = { until: number; deadline: number; response: Promise<Reading<RawParsedMintAccount>> };
+const MAX_PENDING_MINT_SNAPSHOTS = 128;
+type SettledSnapshot = { until: number; result: Reading<RawParsedMintAccount> };
+type PendingSnapshot = { deadline: number; response: Promise<Reading<RawParsedMintAccount>> };
 const runtime = globalThis as typeof globalThis & {
-  __daNeonMintSnapshots?: Map<string, Snapshot>;
+  __daNeonMintCompletedSnapshots?: Map<string, SettledSnapshot>;
+  __daNeonMintPendingSnapshots?: Map<string, PendingSnapshot>;
 };
-const snapshots = runtime.__daNeonMintSnapshots ??= new Map<string, Snapshot>();
+const completedSnapshots = runtime.__daNeonMintCompletedSnapshots ??= new Map<string, SettledSnapshot>();
+const pendingSnapshots = runtime.__daNeonMintPendingSnapshots ??= new Map<string, PendingSnapshot>();
 
 // The cluster endpoint disables getTokenLargestAccounts. The shared secondary
 // also refuses indexed reads. Use a configured provider for this method only.
@@ -79,22 +83,38 @@ async function read<T>(url: string, method: Method, mint: string, timeoutMs: num
 // apart. Share only identical, finalized mint reads on the same provider.
 function finalizedMint(url: string, mint: string, timeoutMs: number) {
   const key = url + "\n" + mint;
-  const existing = snapshots.get(key);
   const now = Date.now();
-  if (existing && existing.until > now) {
-    if (existing.deadline <= now + timeoutMs) return existing.response;
+  // 1. Always reuse an active in-flight read BEFORE checking pending capacity.
+  const active = pendingSnapshots.get(key);
+  if (active) {
+    if (active.deadline <= now + timeoutMs) return active.response;
     // A fast price tick joining a slower risk check keeps its own deadline.
     let timer: ReturnType<typeof setTimeout>;
     const timeout = new Promise<Reading<never>>(resolve => {
       timer = setTimeout(() => resolve(error(0)), timeoutMs);
     });
-    return Promise.race([existing.response, timeout]).finally(() => clearTimeout(timer));
+    return Promise.race([active.response, timeout]).finally(() => clearTimeout(timer));
   }
-  const response = read<RawParsedMintAccount>(url, "getAccountInfo", mint, timeoutMs).then(result => {
-    if ((!result.ok || !result.value) && snapshots.get(key)?.response === response) snapshots.delete(key);
-    return result;
-  });
-  setBoundedMap(snapshots, key, { until: now + 2_000, deadline: now + timeoutMs, response }, 128);
+  // 2. Reuse a fresh settled snapshot from completedSnapshots.
+  const settled = completedSnapshots.get(key);
+  if (settled && settled.until > now) {
+    return Promise.resolve(settled.result);
+  }
+  // 3. Reject new keys when pending map is at capacity; NEVER evict a running read.
+  if (pendingSnapshots.size >= MAX_PENDING_MINT_SNAPSHOTS) {
+    return Promise.resolve(error(503, 503));
+  }
+  const response = read<RawParsedMintAccount>(url, "getAccountInfo", mint, timeoutMs)
+    .then(result => {
+      if (result.ok && result.value) {
+        setBoundedMap(completedSnapshots, key, { until: Date.now() + 2_000, result }, 128);
+      }
+      return result;
+    })
+    .finally(() => {
+      if (pendingSnapshots.get(key)?.response === response) pendingSnapshots.delete(key);
+    });
+  pendingSnapshots.set(key, { deadline: now + timeoutMs, response });
   return response;
 }
 

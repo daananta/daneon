@@ -171,6 +171,8 @@ export interface UseSwapExecutionParams {
   jitoMev: boolean;
   canSimulateSwap: boolean;
   intelPendingForBuy: boolean;
+  isIntelExpiredForSign?: () => boolean;
+  onRefreshExpiredIntel?: () => void;
   verdictTier: PreTradeVerdictSummary["level"];
   dangerConfirmKey: string;
   paperDangerConfirmScope: string | null;
@@ -213,6 +215,8 @@ export function useSwapExecution({
   jitoMev,
   canSimulateSwap,
   intelPendingForBuy,
+  isIntelExpiredForSign,
+  onRefreshExpiredIntel,
   verdictTier,
   dangerConfirmKey,
   paperDangerConfirmScope,
@@ -467,11 +471,12 @@ export function useSwapExecution({
       return;
     }
 
-    if (intelPendingForBuy) {
+    if (intelPendingForBuy || isIntelExpiredForSign?.()) {
+      onRefreshExpiredIntel?.();
       toast.error(
         t(
-          "Đang hoàn tất kiểm toán an toàn on-chain — vui lòng đợi trong giây lát",
-          "Completing on-chain safety audit — please wait a moment",
+          "Đang làm mới kiểm toán an toàn on-chain — vui lòng đợi trong giây lát",
+          "Refreshing on-chain safety audit — please wait a moment",
         ),
       );
       return;

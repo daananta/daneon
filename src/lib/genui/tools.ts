@@ -1,5 +1,5 @@
 import Decimal from "decimal.js";
-import { effectiveFeeBps, verifiedClmm } from "@/lib/market-risk/pool-fees";
+import { clmmVenue, effectiveFeeBps, verifiedClmm } from "@/lib/market-risk/pool-fees";
 import { DAY_SEC, FOUR_HOURS_SEC } from "@/lib/market-risk/closed-candles";
 import { quantile } from "@/lib/quant-pro";
 import { plannerBuyQuote } from "@/lib/ticket-quote";
@@ -64,11 +64,16 @@ export const poolMetadataCache = {
   },
   set(key: string, data: SolanaPool) {
     const now = Date.now();
-    const obs = data.observation?.observedAt;
+    const obsTimes = [data.observation?.observedAt, data.clmmObservation?.observedAt].filter(
+      (t): t is number => typeof t === "number" && Number.isFinite(t) && t > 0,
+    );
+    const earliestObs = obsTimes.length ? Math.min(...obsTimes) : null;
     // Leave 5s of the 120s freshness window for planning after a cache hit.
-    const maxByObs = typeof obs === "number" && Number.isFinite(obs) && obs > 0
-      ? obs + 115_000 : now + POOL_METADATA_CACHE_TTL_MS;
-    const expiresAt = Math.min(now + POOL_METADATA_CACHE_TTL_MS, maxByObs);
+    const maxByObs = earliestObs !== null
+      ? earliestObs + 115_000 : now + POOL_METADATA_CACHE_TTL_MS;
+    // Never pin a CLMM pool whose RPC verification failed for the full 90s price TTL.
+    const maxTtl = clmmVenue(data.dexId) && !data.clmmObservation ? 5_000 : POOL_METADATA_CACHE_TTL_MS;
+    const expiresAt = Math.min(now + maxTtl, maxByObs);
     if (expiresAt <= now) return this;
     setBoundedMap(
       poolMetadataStore,
@@ -366,9 +371,20 @@ export class AgentToolRunner {
       : "geckoterminal-public";
 
     if (/^w?sol$/i.test(cleanQuery)) {
-      const top = await fetchSolanaPools("", "top-solana");
-      source = top.source;
-      const solBase = (top.stale ? [] : top.pools).filter((p) => isTrustedPoolForBaseSymbol(p, "SOL"));
+      const [top, direct] = await Promise.all([
+        fetchSolanaPools("", "top-solana"),
+        fetchSolanaPools("SOL", "top-solana"),
+      ]);
+      source = direct.stale ? top.source : direct.source;
+      const combinedByAddr = new Map<string, SolanaPool>();
+      for (const p of [...(top.stale ? [] : top.pools), ...(direct.stale ? [] : direct.pools)]) {
+        if (!p.address) continue;
+        const prev = combinedByAddr.get(p.address);
+        if (!prev || (!prev.clmmObservation && p.clmmObservation)) {
+          combinedByAddr.set(p.address, p);
+        }
+      }
+      const solBase = [...combinedByAddr.values()].filter((p) => isTrustedPoolForBaseSymbol(p, "SOL"));
       const solUsd = solBase.filter((p) =>
         USD_PEGGED_SYMBOLS.has(p.quoteSymbol.toUpperCase())
       );

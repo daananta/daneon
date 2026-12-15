@@ -134,8 +134,8 @@ export function getRateLimitBucketCount(): number {
 }
 
 /**
- * Bounded Map insertion helper: refreshes existing keys and evicts the oldest
- * inserted entry when the map reaches `maxSize`, preventing unbounded memory growth.
+ * Bounded Map insertion helper for SETTLED caches only (never use on in-flight
+ * promise maps — evicting an active promise duplicates upstream work).
  */
 export function setBoundedMap<K, V>(
   map: Map<K, V>,

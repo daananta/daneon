@@ -184,7 +184,7 @@ export function normalizeCollateralAmount(params: {
     matchesStepTokenQty ||
     ltvImpossibleAsUsd
   ) {
-    const tokenQty = Math.round(raw * 10_000) / 10_000;
+    const tokenQty = raw;
     let usdVal: number | undefined;
     if (
       matchesUpstreamQty &&
@@ -192,12 +192,12 @@ export function normalizeCollateralAmount(params: {
       Number.isFinite(params.upstreamStakeUsd) &&
       params.upstreamStakeUsd > 0
     ) {
-      usdVal = Math.round(params.upstreamStakeUsd * 100) / 100;
+      usdVal = params.upstreamStakeUsd;
     } else if (
       Number.isFinite(params.spotPriceUsd) &&
       params.spotPriceUsd > 0
     ) {
-      usdVal = Math.round(raw * params.spotPriceUsd * 100) / 100;
+      usdVal = raw * params.spotPriceUsd;
     }
     return { collateralUsd: usdVal, collateralTokenQty: tokenQty };
   }

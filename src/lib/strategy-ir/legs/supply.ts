@@ -5,7 +5,7 @@ import type {
   GenUiInputSpec,
 } from "@/lib/genui-engine";
 import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
-import { resolveWalletAsset } from "../assets";
+import { resolveWalletAsset, sameOnChainAsset } from "../assets";
 import {
   assetShockMultiplierFormula,
   clampNum,
@@ -76,6 +76,11 @@ export function compileSupplyLeg(
   const inputMint = (ctx.resolveMint ?? resolveKnownMint)(leg.asset);
   const receiptSymbol = leg.protocol === "kamino" ? `k${leg.asset.toUpperCase()}` : leg.asset;
 
+  const walletTokenQtyExpr =
+    leg.funding.source === "wallet" && sameOnChainAsset(leg.asset, ir.capital.symbol)
+      ? ctx.walletTokenQtyExprById?.get(leg.id)
+      : undefined;
+
   const executionSteps: GenUiExecutionStepSpec[] = [
     {
       id: entryStepId,
@@ -94,6 +99,9 @@ export function compileSupplyLeg(
       inputSymbol: leg.asset,
       outputSymbol: receiptSymbol,
       amountFormula: budgetVar,
+      ...(walletTokenQtyExpr
+        ? { tokenAmountFormula: walletTokenQtyExpr, tokenAmountUnit: leg.asset }
+        : {}),
       fundingSource:
         leg.funding.source === "wallet"
           ? "wallet"

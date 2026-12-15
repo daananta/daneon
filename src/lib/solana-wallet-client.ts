@@ -2,6 +2,7 @@ import { PublicKey } from "@solana/web3.js";
 import { DEMO_KAMINO_DEBT_PREFIX, DEMO_LP_PREFIX, demoUnderlyingMint } from "./demo/positions";
 import { SOL_MINT, USDC_MINT } from "./solana-assets";
 import { uiAmountToRawString } from "./swap-utils";
+import { walletLedger } from "./wallet-ledger";
 import { buildSafePoolPricesByMint, computePaperPortfolioStats, type PaperWalletState } from "@/lib/paper-wallet";
 import type { SolanaPool } from "@/lib/types";
 
@@ -306,4 +307,12 @@ export function buildDemoWalletPortfolioSnapshot(
     totalValueUsd: stats.totalEquityUsd, tokenCount: holdings.length, token2022Count: 0,
     holdings, defiPositions, unpricedCount, defiIncomplete: paperWallet.readOnly,
   };
+}
+
+export function demoWalletLedgerReadOnly(
+  paperWallet: PaperWalletState,
+  pools: SolanaPool[],
+  livePricesByMint?: Record<string, number>,
+): boolean {
+  return walletLedger(buildDemoWalletPortfolioSnapshot(paperWallet, pools, livePricesByMint)).readOnly;
 }

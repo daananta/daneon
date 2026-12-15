@@ -1,5 +1,6 @@
 "use client";
 
+import { parseServerClock, registerVerifiedPlanClockSkew } from "@/lib/clock-skew";
 import { plannerContext, plannerContextChanged, selectedSimulation } from "@/lib/genui/planner-context";
 import { budgetPrompt, chainPrompt, followUpQuestions, walletAuditPrompt } from "@/lib/genui/assistant-starters";
 import { lpReplayPrompt } from "@/lib/genui/replay-starter";
@@ -329,7 +330,11 @@ export interface RightAiChatPaneProps {
   graph: WhiteboardGraphState;
   activePoolAddress: string;
   walletAddress?: string | null;
-  externalPromptRequest?: { text: string; seq: number } | null;
+  externalPromptRequest?: {
+    text: string;
+    seq: number;
+    refreshTarget?: import("@/lib/genui/types").RefreshPlanTarget | null;
+  } | null;
   externalPrompt?: {
     id: number;
     text: string;
@@ -640,12 +645,14 @@ export function RightAiChatPane({
       options?: {
         forceLlmRetry?: boolean;
         pinnedTarget?: PinnedElementContext | null;
+        refreshTarget?: import("@/lib/genui/types").RefreshPlanTarget | null;
       }
     ) => {
       const prompt = rawPrompt.trim();
       if (!prompt) return;
       const forceLlmRetry = options?.forceLlmRetry === true;
       const pinnedTarget = options?.pinnedTarget ?? null;
+      const refreshTarget = options?.refreshTarget ?? null;
 
     // Zero-latency (<25ms) instant fast-path for explicit "/" slash commands & non-GenUI quick compare/whale prompts.
     // Never hijack Micro-App edit/evolution prompts or pinned surgical edits when an active genui-app node exists on the board.
@@ -654,7 +661,7 @@ export function RightAiChatPane({
       (n) => n.kind === "genui-app"
     );
     const isGenUiEdit = hasActiveGenUi && isGenUiModificationPrompt(prompt);
-    const instantCmd = pinnedTarget
+    const instantCmd = pinnedTarget || refreshTarget
       ? null
       : (parseSlashCommand(prompt) ??
           (isGenUiEdit ? null : detectInstantCommandFromNaturalPrompt(prompt)));
@@ -728,7 +735,7 @@ export function RightAiChatPane({
     // Zero-latency 0ms local patch fast-path for unambiguous direct shock-row edits
     // on an active GenUI Micro-App (e.g. "thêm dòng sốc -55%", "add -35% shock row"),
     // returning exact computed values for the newly added shock row.
-    if (!forceLlmRetry && hasActiveGenUi && pinnedTarget?.kind !== "execution-step") {
+    if (!forceLlmRetry && !refreshTarget && hasActiveGenUi && pinnedTarget?.kind !== "execution-step") {
       const targetNode = selectedSimulation(storeSnap.graph.nodes, pinnedTarget?.nodeId ?? storeSnap.selectedNodeId);
 
       if (targetNode?.genUiApp) {
@@ -874,16 +881,18 @@ export function RightAiChatPane({
           livePriceMap[mint] = tick.priceUsd;
         }
       }
-      const activePoolObj =
-        (activePoolRef.current
-          ? storeSnap.pools.find((p) => p.address === activePoolRef.current)
-          : undefined) ?? storeSnap.pools[0];
+      const requestWorkspaceSession = storeSnap.workspaceSessionId;
+      const activePoolObj = activePoolRef.current
+        ? storeSnap.pools.find((p) => p.address === activePoolRef.current)
+        : storeSnap.pools[0];
       const demoPortfolio = buildDemoWalletPortfolioSnapshot(
         storeSnap.paperWallet,
         storeSnap.pools,
         livePriceMap
       );
 
+      const effectiveActivePoolAddress =
+        refreshTarget?.poolAddress || activePoolRef.current || undefined;
       const res = await fetch("/api/whiteboard-plan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -891,13 +900,14 @@ export function RightAiChatPane({
         body: JSON.stringify({
           prompt,
           ...context,
-          activePoolAddress: activePoolRef.current || undefined,
+          activePoolAddress: effectiveActivePoolAddress,
           locale: localeRef.current === "vi" ? "vi" : "en",
           sessionId: sessionIdRef.current || undefined,
           walletAddress: walletAddressRef.current || undefined,
           demoPortfolio,
           ...(forceLlmRetry ? { forceLlmRetry: true } : {}),
           ...(pinnedTarget ? { pinnedTarget } : {}),
+          ...(refreshTarget ? { refreshTarget } : {}),
           stream: true,
         }),
       });
@@ -906,6 +916,11 @@ export function RightAiChatPane({
         void res.body?.cancel().catch(() => {});
         return;
       }
+
+      const headersReceivedAt = Date.now();
+      const headerClock = parseServerClock(res);
+      let streamServerNowMs: number | null = null;
+      let resultReceivedAt = headersReceivedAt;
 
       if (!res.ok) {
         let serverMessage = "";
@@ -981,6 +996,10 @@ export function RightAiChatPane({
             typeof event.data === "object"
           ) {
             finalPayload = event.data as Partial<WhiteboardPlanResponse>;
+            resultReceivedAt = Date.now();
+            if (typeof event.serverNowMs === "number" && Number.isFinite(event.serverNowMs) && event.serverNowMs > 0) {
+              streamServerNowMs = event.serverNowMs;
+            }
           } else if (event.type === "error") {
             throw new Error(
               typeof event.error === "string"
@@ -1012,7 +1031,12 @@ export function RightAiChatPane({
           reader.releaseLock();
         }
       } else {
-        finalPayload = (await res.json()) as Partial<WhiteboardPlanResponse>;
+        const jsonBody = (await res.json()) as Partial<WhiteboardPlanResponse> & { serverNowMs?: unknown };
+        finalPayload = jsonBody;
+        resultReceivedAt = Date.now();
+        if (typeof jsonBody.serverNowMs === "number" && Number.isFinite(jsonBody.serverNowMs) && jsonBody.serverNowMs > 0) {
+          streamServerNowMs = jsonBody.serverNowMs;
+        }
       }
 
       if (requestId !== requestIdRef.current || controller.signal.aborted) {
@@ -1168,12 +1192,130 @@ export function RightAiChatPane({
       }
 
       const latest = useWorkbenchStore.getState();
+      if (latest.workspaceSessionId !== requestWorkspaceSession) {
+        return;
+      }
       const stale = latest.activePoolAddress !== storeSnap.activePoolAddress ||
         latest.selectedNodeId !== storeSnap.selectedNodeId || plannerContextChanged(storeSnap.graph, latest.graph);
       const editsBoard = result.action === "update_genui" || result.action === "mutate_params" || pinnedTarget !== null;
       if (editsBoard && stale) throw new Error(localeRef.current === "vi"
         ? "Bảng hoặc slider vừa thay đổi. Hãy gửi lại để tính theo trạng thái mới."
         : "Your board or sliders changed. Resubmit to use the latest state.");
+      if (refreshTarget && refreshTarget.mode !== "wallet-audit" && result.action !== "reply") {
+        const returnedGenUi =
+          (result.updatedNodeId
+            ? result.nextGraph.nodes.find((n) => n.id === result.updatedNodeId && n.kind === "genui-app")
+            : undefined) ??
+          result.nextGraph.nodes.find(
+            (n) => newlyAddedNodeIds.includes(n.id) && n.kind === "genui-app"
+          ) ??
+          result.nextGraph.nodes.find((n) => n.kind === "genui-app");
+        const returnedSpec = returnedGenUi?.genUiApp;
+        const returnedPrimary = returnedSpec?.strategySource?.market?.primaryPool as Partial<SolanaPool> | undefined;
+        const returnedMint = returnedSpec?.evaluatedSpotMint ?? returnedPrimary?.baseMint;
+        const returnedPoolAddr =
+          returnedSpec?.swapTargetPoolAddress ??
+          returnedPrimary?.address ??
+          returnedGenUi?.poolAddress;
+        const returnedVenue = returnedPrimary?.dexId;
+        const targetMismatched =
+          !returnedSpec ||
+          (Boolean(refreshTarget.mint) && returnedMint !== refreshTarget.mint) ||
+          (Boolean(refreshTarget.poolAddress) && returnedPoolAddr !== refreshTarget.poolAddress) ||
+          (Boolean(refreshTarget.venue) && Boolean(returnedVenue) && returnedVenue !== refreshTarget.venue);
+        if (targetMismatched) {
+          const mismatchMsg =
+            localeRef.current === "vi"
+              ? "Pool hoặc mint gốc không còn khớp với dữ liệu mới. Chưa cập nhật bảng — hãy chọn lại đúng pool."
+              : "Original mint or pool no longer matches live evidence. Workspace unchanged — please re-select the target pool.";
+          setActiveTraceSteps([]);
+          turnSeqRef.current += 1;
+          setTurns((prev) => [
+            ...prev.slice(-15),
+            {
+              id: createUniqueTurnId("a", turnSeqRef.current),
+              role: "assistant",
+              text: mismatchMsg,
+              sourcePrompt: prompt,
+              toolTrace: mergedTrace,
+              plannerSource: result.plannerSource,
+              newlyAddedCount: 0,
+              sessionId: nextSessionId,
+              llmCallsUsed,
+              llmUsage,
+              mathAudit: null,
+              verdictChecklist: null,
+              fallbackNotice,
+              timestamp: new Date().toLocaleTimeString(
+                localeRef.current === "vi" ? "vi-VN" : "en-US",
+                {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                }
+              ),
+            },
+          ]);
+          return;
+        }
+      }
+
+      // Register verified server-clock skew for returned plans without mutating snapshot timestamps or bindings.
+      const effectiveServerNowMs =
+        streamServerNowMs !== null
+          ? streamServerNowMs
+          : headerClock.serverNowMs !== null
+            ? headerClock.serverNowMs + Math.max(0, resultReceivedAt - headersReceivedAt)
+            : null;
+      if (effectiveServerNowMs !== null && !headerClock.invalidAge) {
+        const precisionSlack = streamServerNowMs !== null ? 0 : headerClock.httpDatePrecision ? 999 : 0;
+        const serverLimit = effectiveServerNowMs + precisionSlack;
+        const skewMs = effectiveServerNowMs - resultReceivedAt;
+        for (const node of finalPayload.nextGraph.nodes) {
+          const spec = node.kind === "genui-app" ? node.genUiApp : undefined;
+          if (!spec) continue;
+          const binding = spec.strategySource?.executionBinding ?? spec.walletExecution?.binding;
+          if (!binding) continue;
+          const timestamps: number[] = [];
+          const pushTs = (val: unknown) => {
+            if (typeof val === "number" && Number.isFinite(val) && val > 0) timestamps.push(val);
+          };
+          pushTs(spec.walletExecution?.observedAt);
+          const m = spec.strategySource?.market;
+          if (m) {
+            const inspectPool = (raw: unknown) => {
+              const p = raw as Partial<SolanaPool> | null | undefined;
+              pushTs(p?.observation?.observedAt);
+              pushTs(p?.clmmObservation?.observedAt);
+              pushTs(p?.feeObservation?.observedAt);
+            };
+            inspectPool(m.primaryPool);
+            if (Array.isArray(m.pools)) {
+              for (const p of m.pools) inspectPool(p);
+            }
+            const scan = m.multiPoolScan as {
+              primaryCrypto?: { pool?: unknown };
+              secondaryCrypto?: { pool?: unknown };
+              goldRwa?: { pool?: unknown };
+              equityRwa?: { pool?: unknown };
+            } | undefined;
+            if (scan && typeof scan === "object") {
+              inspectPool(scan.primaryCrypto?.pool);
+              inspectPool(scan.secondaryCrypto?.pool);
+              inspectPool(scan.goldRwa?.pool);
+              inspectPool(scan.equityRwa?.pool);
+            }
+            const jup = m.jupiter as { quote?: { observedAt?: unknown }; fetchedAt?: unknown } | null | undefined;
+            pushTs(jup?.quote?.observedAt);
+            if (typeof jup?.fetchedAt === "string") pushTs(Date.parse(jup.fetchedAt));
+            const risk = m.risk as { onChain?: { fetchedAt?: unknown } } | null | undefined;
+            if (typeof risk?.onChain?.fetchedAt === "string") pushTs(Date.parse(risk.onChain.fetchedAt));
+          }
+          if (timestamps.every((ts) => ts <= serverLimit)) {
+            registerVerifiedPlanClockSkew(binding, skewMs);
+          }
+        }
+      }
+
       if (result.action !== "reply") onPlanAppliedRef.current(result, prompt);
       setActiveTraceSteps([]);
 
@@ -1243,7 +1385,9 @@ export function RightAiChatPane({
     let cancelled = false;
     void Promise.resolve().then(() => {
       if (!cancelled) {
-        void submitPrompt(externalPromptRequest.text);
+        void submitPrompt(externalPromptRequest.text, {
+          refreshTarget: externalPromptRequest.refreshTarget ?? null,
+        });
       }
     });
     return () => {

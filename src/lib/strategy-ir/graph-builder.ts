@@ -85,6 +85,11 @@ export function appendNodeToGraph(params: {
   );
 
   const usedNodeIds = new Set(baseNodes.map((n) => n.id));
+  for (const n of currentGraph.nodes) {
+    if (n.executionFlowConfig?.sourceGenUiNodeId) {
+      usedNodeIds.add(n.executionFlowConfig.sourceGenUiNodeId);
+    }
+  }
   const usedEdgeIds = new Set(baseEdges.map((e) => e.id));
   const normalizedParams = normalizeNodeParams(nodeParams);
   const action: "replace" | "tail_chain" = baseNodes.length === 0 ? "replace" : "tail_chain";

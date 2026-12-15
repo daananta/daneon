@@ -47,6 +47,17 @@ export interface PinnedElementContext {
   contextSnippet?: string;
 }
 
+export interface RefreshPlanTarget {
+  nodeId?: string;
+  specId?: string;
+  mint?: string;
+  symbol?: string;
+  poolAddress?: string;
+  venue?: string;
+  mode?: "token-audit" | "strategy" | "wallet-audit";
+  ir?: unknown;
+}
+
 export interface AgentGenUiRequest {
   prompt: string;
   currentGraph: WhiteboardGraphState;
@@ -60,6 +71,7 @@ export interface AgentGenUiRequest {
   demoPortfolio?: SolanaWalletPortfolio | null;
   forceLlmRetry?: boolean;
   pinnedTarget?: PinnedElementContext | null;
+  refreshTarget?: RefreshPlanTarget | null;
   onTrace?: (step: AgentToolStep) => void;
 }
 

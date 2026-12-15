@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, BarChart3, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import type {
@@ -14,6 +14,7 @@ import {
   type ProvenancePopoverSource,
 } from "@/components/ui/ProvenancePopover";
 import { UiTooltip } from "@/components/ui/Tooltip";
+import { parseServerClock, resolveServerTimestamp } from "@/lib/clock-skew";
 import {
   formatSignedPct,
   formatTokenPrice,
@@ -29,12 +30,53 @@ export interface MultiCompareFetchParams {
 
 interface MultiCompareCacheEntry {
   data: MultiCompareResponse;
+  originAt: number;
   expiresAt: number;
 }
 
 const MULTI_COMPARE_CACHE = new Map<string, MultiCompareCacheEntry>();
-const MULTI_COMPARE_INFLIGHT = new Map<string, Promise<MultiCompareResponse>>();
+const MULTI_COMPARE_INFLIGHT = new Map<
+  string,
+  { seq: number; promise: Promise<MultiCompareResponse> }
+>();
+const MULTI_COMPARE_LATEST_SEQ = new Map<string, number>();
+const MULTI_COMPARE_APPLIED_SEQ = new Map<string, number>();
+const MULTI_COMPARE_APPLIED_DATA = new Map<string, MultiCompareResponse>();
+const MULTI_COMPARE_ORIGIN_AT = new WeakMap<MultiCompareResponse, number>();
 const MULTI_COMPARE_TTL_MS = 30_000;
+const MAX_MULTI_COMPARE_TRACKED = 64;
+
+function rememberAppliedMultiCompare(
+  cacheKey: string,
+  data: MultiCompareResponse
+): void {
+  if (
+    !MULTI_COMPARE_APPLIED_DATA.has(cacheKey) &&
+    MULTI_COMPARE_APPLIED_DATA.size >= MAX_MULTI_COMPARE_TRACKED
+  ) {
+    const oldest = MULTI_COMPARE_APPLIED_DATA.keys().next().value;
+    if (oldest !== undefined) MULTI_COMPARE_APPLIED_DATA.delete(oldest);
+  }
+  MULTI_COMPARE_APPLIED_DATA.set(cacheKey, data);
+}
+
+function resolveCompareOriginAt(
+  fetchedAt: string | undefined,
+  res: Response,
+  clientReceivedAt: number
+): number | null {
+  const clock = parseServerClock(res);
+  if (clock.invalidAge) return null;
+  if (!fetchedAt) {
+    return clientReceivedAt - clock.proxyAgeMs;
+  }
+  const rawMs = Date.parse(fetchedAt);
+  if (!Number.isFinite(rawMs) || rawMs <= 0) return null;
+  const resolved = resolveServerTimestamp(rawMs, clock, clientReceivedAt, {
+    allowFastClient: true,
+  });
+  return resolved.ok ? resolved.observedAt : null;
+}
 
 export function buildMultiCompareQuery(
   params: MultiCompareFetchParams
@@ -77,28 +119,58 @@ export async function fetchMultiCompareCached(
     if (cached && cached.expiresAt > Date.now()) {
       return cached.data;
     }
+    if (cached) MULTI_COMPARE_CACHE.delete(cacheKey);
     const inFlight = MULTI_COMPARE_INFLIGHT.get(cacheKey);
     if (inFlight) {
-      return inFlight;
+      return inFlight.promise;
     }
   }
 
+  const seq = (MULTI_COMPARE_LATEST_SEQ.get(cacheKey) ?? 0) + 1;
+  MULTI_COMPARE_LATEST_SEQ.set(cacheKey, seq);
+
   const req = (async () => {
-    const res = await fetch(`/api/terminal/compare?${queryParams}`);
+    const res = await fetch(
+      `/api/terminal/compare?${queryParams}`,
+      options?.force ? { cache: "no-store" } : undefined
+    );
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = (await res.json()) as MultiCompareResponse;
-    MULTI_COMPARE_CACHE.set(cacheKey, {
-      data: json,
-      expiresAt: Date.now() + MULTI_COMPARE_TTL_MS,
-    });
+    const clientReceivedAt = Date.now();
+    const originAt = resolveCompareOriginAt(
+      json.fetchedAt,
+      res,
+      clientReceivedAt
+    );
+    if (originAt !== null) {
+      MULTI_COMPARE_ORIGIN_AT.set(json, originAt);
+    }
+
+    const appliedSeq = MULTI_COMPARE_APPLIED_SEQ.get(cacheKey) ?? 0;
+    if (seq < appliedSeq) {
+      return MULTI_COMPARE_APPLIED_DATA.get(cacheKey) ?? json;
+    }
+
+    MULTI_COMPARE_APPLIED_SEQ.set(cacheKey, seq);
+    rememberAppliedMultiCompare(cacheKey, json);
+    const expiresAt = originAt !== null ? originAt + MULTI_COMPARE_TTL_MS : 0;
+    if (json.source !== "fallback" && expiresAt > clientReceivedAt) {
+      MULTI_COMPARE_CACHE.set(cacheKey, {
+        data: json,
+        originAt: originAt!,
+        expiresAt,
+      });
+    } else {
+      MULTI_COMPARE_CACHE.delete(cacheKey);
+    }
     return json;
   })();
 
-  MULTI_COMPARE_INFLIGHT.set(cacheKey, req);
+  MULTI_COMPARE_INFLIGHT.set(cacheKey, { seq, promise: req });
   try {
     return await req;
   } finally {
-    if (MULTI_COMPARE_INFLIGHT.get(cacheKey) === req) {
+    if (MULTI_COMPARE_INFLIGHT.get(cacheKey)?.promise === req) {
       MULTI_COMPARE_INFLIGHT.delete(cacheKey);
     }
   }
@@ -337,6 +409,7 @@ export function ComparePanel({
     return buildMultiCompareQuery({ symbols: list, preset: activePreset });
   }, [selectedPreset, symbolsKey, activePreset]);
 
+  const queryClient = useQueryClient();
   const [sortKey, setSortKey] = useState<CompareSortKey>("volume24hUsd");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const lastErrorRef = useRef<string | null>(null);
@@ -348,7 +421,6 @@ export function ComparePanel({
     isError,
     error,
     dataUpdatedAt,
-    refetch,
   } = useQuery<MultiCompareResponse | null, Error>({
     queryKey: ["multi-compare", cacheKey],
     queryFn: () => {
@@ -360,13 +432,19 @@ export function ComparePanel({
       );
     },
     enabled: Boolean(cacheKey),
-    staleTime: MULTI_COMPARE_TTL_MS,
+    staleTime: (query) => {
+      const d = query.state.data;
+      if (!d || d.source === "fallback") return 0;
+      const origin = MULTI_COMPARE_ORIGIN_AT.get(d);
+      const base = origin !== undefined ? origin : query.state.dataUpdatedAt;
+      return Math.max(0, base + MULTI_COMPARE_TTL_MS - query.state.dataUpdatedAt);
+    },
     retry: 1,
-    initialData: () => cacheKey ? getCachedMultiCompare(cacheKey) : undefined,
+    initialData: () => (cacheKey ? getCachedMultiCompare(cacheKey) : undefined),
     initialDataUpdatedAt: () => {
       const cached = cacheKey ? MULTI_COMPARE_CACHE.get(cacheKey) : undefined;
       return cached && cached.expiresAt > Date.now()
-        ? cached.expiresAt - MULTI_COMPARE_TTL_MS
+        ? cached.originAt
         : undefined;
     },
   });
@@ -547,14 +625,24 @@ export function ComparePanel({
   };
 
   const handleForceRefresh = async () => {
+    if (!cacheKey) return;
+    const targetKey = cacheKey;
     try {
+      await queryClient.cancelQueries({ queryKey: ["multi-compare", targetKey] });
       const list =
         !selectedPreset && symbolsKey ? symbolsKey.split(",") : undefined;
-      await fetchMultiCompareCached(
+      const fresh = await fetchMultiCompareCached(
         { symbols: list, preset: activePreset },
         { force: true }
       );
-      await refetch();
+      if (!fresh) return;
+      const toPublish = MULTI_COMPARE_APPLIED_DATA.get(targetKey) ?? fresh;
+      const origin = MULTI_COMPARE_ORIGIN_AT.get(toPublish);
+      queryClient.setQueryData(
+        ["multi-compare", targetKey],
+        toPublish,
+        origin !== undefined && origin > 0 ? { updatedAt: origin } : undefined
+      );
     } catch (err) {
       toast.error(
         `${tk("apiError")}: ${err instanceof Error ? err.message : "Refresh failed"}`

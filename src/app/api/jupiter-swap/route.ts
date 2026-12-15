@@ -26,6 +26,7 @@ import {
   detectTokenImpersonation,
   evaluatePreTradeVerdict,
   fetchSolanaMintOnChainIntel,
+  isCompleteMintOnChainIntel,
   normalizeJupiterPriceImpactPct,
 } from "@/lib/solana-onchain";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
@@ -348,8 +349,7 @@ export async function POST(request: NextRequest) {
         resolveOnChainTokenSymbol(outputMint).catch(() => null),
       ]);
 
-      // Fail closed when on-chain RPC safety verification is unavailable
-      if (!onChain?.ok || !resolvedSymbol) {
+      if (!resolvedSymbol) {
         return NextResponse.json(
           {
             error:
@@ -381,6 +381,18 @@ export async function POST(request: NextRequest) {
             { status: 403, headers: NO_STORE_HEADERS }
           );
         }
+      }
+
+      // Fail closed when on-chain RPC safety verification is unavailable or incomplete
+      if (!isCompleteMintOnChainIntel(onChain)) {
+        return NextResponse.json(
+          {
+            error:
+              "Token identity or on-chain verification unavailable. Retry later.",
+            code: "SAFETY_GATE_UNAVAILABLE",
+          },
+          { status: 503, headers: NO_STORE_HEADERS }
+        );
       }
 
       const verdict = evaluatePreTradeVerdict({

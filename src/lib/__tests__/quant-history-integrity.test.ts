@@ -184,7 +184,7 @@ it("isolates mint pairs in cache and never shifts a closed candle into a new day
   const wrong = await fetchPoolOhlcv90d(address, { ...market, baseMint: other }, true);
   expect(wrong.unavailableReason).toBe("pool-mismatch");
   expect(upstream).toHaveBeenCalledOnce();
-  vi.setSystemTime((through + DAY_SEC) * 1000 + 1);
+  vi.setSystemTime((through + DAY_SEC) * 1000 + 600_000);
   expect((await fetchPoolOhlcv90d(address, market, true)).unavailableReason).toBe("stale-history");
 });
 

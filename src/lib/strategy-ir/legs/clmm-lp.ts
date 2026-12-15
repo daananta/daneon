@@ -4,7 +4,7 @@ import type {
   GenUiExecutionStepSpec,
   GenUiInputSpec,
 } from "@/lib/genui-engine";
-import { matchesLpVenue } from "@/lib/market-risk/pool-fees";
+import { clmmVenue, matchesLpVenue, verifiedClmm } from "@/lib/market-risk/pool-fees";
 import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
 import { resolveWalletAsset, sameOnChainAsset } from "../assets";
 import {
@@ -32,12 +32,23 @@ export function compileClmmLpLeg(
   const lpPool =
     poolBySymbol.get(leg.baseAsset.toUpperCase()) ??
     (sameOnChainAsset(leg.baseAsset, primary.symbol) ? primary.pool : null);
+  const quoteMintTarget = resolveKnownMint(leg.quoteAsset);
   const exactDexPool = ir.wantsBacktest90d && ir.legs.length === 1
     ? primary.pool
-    : ctx.evidence.pools.find(pool =>
-        pool.baseMint === lpPool?.baseMint && pool.quoteMint === resolveKnownMint(leg.quoteAsset) &&
-        !pool.suspiciousFlags?.length && matchesLpVenue(pool.dexId, leg.dex),
-      );
+    : ctx.evidence.pools
+        .filter(pool =>
+          pool.baseMint === lpPool?.baseMint && pool.quoteMint === quoteMintTarget &&
+          !pool.suspiciousFlags?.length && matchesLpVenue(pool.dexId, leg.dex),
+        )
+        .sort((a, b) => {
+          const aVerified = verifiedClmm(a, lpPool?.baseMint, quoteMintTarget) ? 1 : 0;
+          const bVerified = verifiedClmm(b, lpPool?.baseMint, quoteMintTarget) ? 1 : 0;
+          if (aVerified !== bVerified) return bVerified - aVerified;
+          const aVenue = clmmVenue(a.dexId) === leg.dex ? 1 : 0;
+          const bVenue = clmmVenue(b.dexId) === leg.dex ? 1 : 0;
+          if (aVenue !== bVenue) return bVenue - aVenue;
+          return (b.reserveUsd ?? 0) - (a.reserveUsd ?? 0);
+        })[0];
 
   const isSingleLp = ir.legs.filter((l) => l.kind === "clmm-lp").length === 1;
   const isSymmetric = Math.abs(leg.lowerPct - leg.upperPct) < 0.5;
@@ -236,6 +247,14 @@ export function compileClmmLpLeg(
   const directAmtVar = fundedInBase ? `${p}_prepUsd` : `${p}_quoteUsd`;
   const directSym = fundedInBase ? leg.baseAsset : leg.quoteAsset;
 
+  const prepWalletTokenQtyExpr =
+    leg.funding.source === "wallet" && sameOnChainAsset(prepInSym, ir.capital.symbol)
+      ? ctx.walletTokenQtyExprById?.get(leg.id)
+      : undefined;
+  const prepTokenQtyFormula = prepWalletTokenQtyExpr
+    ? `(${prepWalletTokenQtyExpr}) * ${fundedInBase ? `max(1 - ${swapRatioExpr}, 0)` : swapRatioExpr}`
+    : undefined;
+
   const executionSteps: GenUiExecutionStepSpec[] = [
     {
       id: prepStepId,
@@ -250,6 +269,9 @@ export function compileClmmLpLeg(
       inputSymbol: prepInSym,
       outputSymbol: prepOutSym,
       amountFormula: prepAmtVar,
+      ...(prepTokenQtyFormula
+        ? { tokenAmountFormula: prepTokenQtyFormula, tokenAmountUnit: prepInSym }
+        : {}),
       feedsLpStepId: lpStepId,
       fundingSource: fundingSource === "borrowed" ? "borrowed" : "lp-prep",
       ...(parentStepId ? { dependsOnStepId: parentStepId, dependsOnStepIds: [parentStepId] } : {}),

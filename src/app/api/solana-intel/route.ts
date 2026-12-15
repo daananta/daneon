@@ -4,6 +4,7 @@ import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import {
   evaluateUnifiedSolanaRisk,
   fetchSolanaMintOnChainIntel,
+  isMintIntelAtCapacity,
 } from "@/lib/solana-onchain";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 
@@ -46,10 +47,36 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  if (isMintIntelAtCapacity(mint)) {
+    return NextResponse.json(
+      { error: "Solana mint verification at capacity. Please retry." },
+      {
+        status: 503,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": "5",
+        },
+      }
+    );
+  }
+
   const [coingecko, onChain] = await Promise.all([
     fetchTokenSafetyAndTrades(mint, pool, ""),
     fetchSolanaMintOnChainIntel(mint),
   ]);
+
+  if (!onChain.ok && onChain.error?.includes("503")) {
+    return NextResponse.json(
+      { error: "Solana mint verification at capacity. Please retry." },
+      {
+        status: 503,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": "5",
+        },
+      }
+    );
+  }
 
   const { riskScore, verdict, criticalAlerts } = evaluateUnifiedSolanaRisk(
     onChain,

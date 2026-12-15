@@ -26,6 +26,7 @@ export interface LowerExecutionPlanInput {
   contracts: Record<string, StepIOContract>;
   totalEquityExpr: string;
   hasWalletFanOut: boolean;
+  walletTokenQtyExprById?: ReadonlyMap<string, string>;
 }
 
 export interface LowerExecutionPlanResult {
@@ -71,7 +72,7 @@ function isNonTransferEdge(edge: GenUiExecutionEdgeSpec): boolean {
  *    and conditional chains never lose distinct trigger thresholds.
  */
 export function lowerExecutionPlan(input: LowerExecutionPlanInput): LowerExecutionPlanResult {
-  const { ir, isVi, totalEquityExpr, hasWalletFanOut, resolveMint } = input;
+  const { ir, isVi, totalEquityExpr, hasWalletFanOut, resolveMint, walletTokenQtyExprById } = input;
   const steps: GenUiExecutionStepSpec[] = input.steps.map((s) => ({
     ...s,
     ...(s.dependsOnStepIds ? { dependsOnStepIds: [...s.dependsOnStepIds] } : {}),
@@ -232,9 +233,19 @@ export function lowerExecutionPlan(input: LowerExecutionPlanInput): LowerExecuti
     if (needsSwap) {
       const sId = makeUniqueId(`step_swap_${legTag}`, usedStepIds);
       const isFirst = synthSteps.length === 0;
+      const walletTokenQtyFormula =
+        fromId === WALLET_ROOT_NODE_ID &&
+        isFirst &&
+        ir.capital.denomination === "token" &&
+        sameOnChainAsset(curAsset, ir.capital.symbol)
+          ? ((contract.legId ? walletTokenQtyExprById?.get(contract.legId) : undefined) ??
+            (!hasWalletFanOut ? "capitalQty" : undefined))
+          : undefined;
       const built = buildJupiterSwapStep({
         id: sId, fromAsset: curAsset, toAsset: reqAsset, cursorId, resolveMint,
-        amtFormula, condFormula, fundingSource: isFirst ? baseFunding : "prior-step",
+        amtFormula,
+        ...(walletTokenQtyFormula ? { tokenAmountFormula: walletTokenQtyFormula, tokenAmountUnit: curAsset } : {}),
+        condFormula, fundingSource: isFirst ? baseFunding : "prior-step",
         isVi, legId: contract.legId,
       });
       synthSteps.push(built.step);

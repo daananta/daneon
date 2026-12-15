@@ -6,7 +6,13 @@ export function selectedSimulation(nodes: WhiteboardNodeItem[], id?: string | nu
   const selected = nodes.find(n => n.id === id);
   const apps = nodes.filter(n => n.kind === "genui-app" && n.genUiApp);
   if (selected?.kind === "execution-flow") {
-    return apps.find(n => n.id === selected.executionFlowConfig?.sourceGenUiNodeId);
+    const sourceId = selected.executionFlowConfig?.sourceGenUiNodeId;
+    const expectedSpecId = selected.executionFlowConfig?.specId;
+    return apps.find(
+      (n) =>
+        n.id === sourceId &&
+        (!expectedSpecId || n.genUiApp?.specId === expectedSpecId)
+    );
   }
   if (selected?.kind === "genui-app") return selected.genUiApp ? selected : undefined;
   if (id && (!selected || selected.kind !== "pool-root")) return;
@@ -23,6 +29,20 @@ export function plannerContext(graph: WhiteboardGraphState, selection?: string |
     nodes: nodes.map(n => n === selected ? n : {
       id: n.id, title: n.title, kind: n.kind, params: n.params, poolAddress: n.poolAddress,
       position: n.position, width: n.width, height: n.height,
+      ...(n.kind === "execution-flow" && n.executionFlowConfig?.sourceGenUiNodeId
+        ? {
+            executionFlowConfig: {
+              specId: n.executionFlowConfig.specId,
+              titleVi: n.executionFlowConfig.titleVi || n.title || "Flow",
+              titleEn: n.executionFlowConfig.titleEn || n.title || "Flow",
+              sourceGenUiNodeId: n.executionFlowConfig.sourceGenUiNodeId,
+              baseSymbol: n.executionFlowConfig.baseSymbol || "",
+              baseMint: n.executionFlowConfig.baseMint || "",
+              poolAddress: n.executionFlowConfig.poolAddress || n.poolAddress || "",
+              steps: [],
+            },
+          }
+        : {}),
     }),
     edges: graph.edges.filter(e => ids.has(e.source) && ids.has(e.target)),
   };

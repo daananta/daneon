@@ -8,7 +8,7 @@ import {
   MathVerifiedPopoverBadge,
 } from "@/components/genui/DynamicGenUiRenderer";
 import type { GenUiInspectProps } from "@/components/genui/GenUiElementCommentPopover";
-import { walletAuditPrompt } from "@/lib/genui/assistant-starters";
+import { buildFallbackRefreshPrompt, buildRefreshTarget } from "@/lib/genui/refresh-plan";
 import {
   buildContextualDrillDowns,
   buildExecutionFlowFromGenUi,
@@ -42,13 +42,12 @@ import {
 } from "@/lib/genui/localize-spec";
 import { useLanguage } from "@/lib/i18n";
 import { useLiveMintTick } from "@/lib/live-tick-hub";
-import { isValidSolDomain, type SolanaInjectedProvider } from "@/lib/solana-wallet-client";
-import { explicitReplayPair, replayCapitalSide, singleLpReplay } from "@/lib/strategy-ir/lp-replay";
+import { demoWalletLedgerReadOnly, type SolanaInjectedProvider } from "@/lib/solana-wallet-client";
+import type { RefreshPlanTarget } from "@/lib/genui/types";
 import { recompileGenUiSpecForLocale } from "@/lib/strategy-ir/recompile";
-import { validateStrategyIR } from "@/lib/strategy-ir/validator";
 import { findLatestStrategyRunForNode } from "@/lib/strategy-runs";
 import type { SolanaPool } from "@/lib/types";
-import { capturedMarket, executionIssue, projectionNotice } from "@/lib/strategy-ir/execution-availability";
+import { capturedMarket, executionIssue, planExpiryAtClientMs, projectionNotice } from "@/lib/strategy-ir/execution-availability";
 import { ExecutionPipelineRunner } from "@/panels/execution/ExecutionFlowPanel";
 import { useWorkbenchStore } from "@/store/workbenchStore";
 import { DEFAULT_NODE_PARAMS, type WhiteboardNodeItem } from "@/whiteboard/types";
@@ -66,6 +65,7 @@ export interface GenUiPanelProps {
   onOpenExecutionFlow?: () => void;
   onApplyAmountToSwap?: import("@/terminal/swap-prefill").ApplyUsdcBuy;
   onRunPrompt?: (prompt: string) => void;
+  onRefreshPlan?: (prompt: string, target: RefreshPlanTarget) => void;
   onOpenPortfolio?: () => void;
   walletAddress?: string | null;
   walletProvider?: SolanaInjectedProvider | null;
@@ -101,68 +101,6 @@ function compactDrillDownLabel(
   return act.label;
 }
 
-// Older workspaces have no original prompt. Only replay unambiguous, self-contained requests.
-function buildFallbackRefreshPrompt(
-  spec: GenUiAppSpec,
-  values: Record<string, number>,
-  isVi: boolean,
-): string | null {
-  const audit = spec.widgets.find(w => w.type === "holdings-audit");
-  if (audit) {
-    const label = audit.walletLabel?.trim();
-    return label && (label === "Demo" || isValidSolDomain(label))
-      ? walletAuditPrompt(label, isVi ? "vi" : "en")
-      : null;
-  }
-
-  const { ir } = validateStrategyIR(spec.strategySource?.ir);
-  if (!ir) return null;
-  const input = (key: string) => values[key] ?? spec.inputs.find(i => i.key === key)?.defaultValue;
-  const inTokens = ir.capital.denomination === "token";
-  const principal = input(inTokens ? "capitalQty" : "capitalUsd") ?? ir.capital.amount;
-  const days = input("horizonDays") ?? ir.horizonDays;
-  if (!Number.isFinite(principal) || principal <= 0 || !Number.isInteger(days) || days < 1) return null;
-  // The Vietnamese intent parser treats exactly three fractional digits as a thousands group.
-  const raw = String(principal);
-  if (raw.includes("e")) return null;
-  const amount = isVi && /\.\d{3}$/.test(raw) ? raw + "0" : raw;
-
-  const [leg] = ir.legs;
-  if (ir.mode === "token-audit" && ir.legs.length === 1 && leg.kind === "spot" &&
-      ir.capital.symbol === "USDC" && /^[a-z][a-z0-9_]{1,19}$/i.test(leg.asset)) {
-    const sl = input("stopLossPct") ?? leg.stopLossPct;
-    const tp = input("takeProfitPct") ?? leg.takeProfitPct;
-    const request = isVi
-      ? `Mô phỏng mua ${leg.asset} với ${amount} USDC trong ${days} ngày`
-      : `Simulate buying ${leg.asset} with ${amount} USDC for ${days} days`;
-    return request + (sl ? `, SL ${Math.abs(sl)}%` : "") + (tp ? `, TP ${tp}%` : "");
-  }
-
-  if (!inTokens && !["USDC", "USD", "USDT"].includes(ir.capital.symbol)) return null;
-  const capital = inTokens || ir.capital.symbol === "USDT" ? `${amount} ${ir.capital.symbol}` : `$${amount}`;
-  if (ir.mode === "strategy" && ir.maxLossUsd && !ir.legs.length && !inTokens) {
-    const loss = input("maxLossBudgetUsd") ?? ir.maxLossUsd;
-    const cards = spec.widgets.find(w => w.type === "strategy-cards");
-    const crash = Math.abs(cards?.crashShockPct ?? ir.crashShockPct ?? ir.shockRange.minPct);
-    if (!Number.isInteger(loss) || loss <= 0 || !Number.isInteger(crash) || crash < 5 || crash > 95) return null;
-    return isVi
-      ? `Mô phỏng dòng tiền ${days} ngày với ${capital}, lỗ tối đa $${loss} khi thị trường sập ${crash}%`
-      : `Model ${days} days of cashflow with ${capital}, max loss $${loss} on a ${crash}% crash`;
-  }
-
-  const lp = singleLpReplay(ir);
-  if (!lp || lp.swapRatioToBasePct !== undefined || Math.abs(lp.lowerPct) !== lp.upperPct) return null;
-  const range = input("rangePct") ?? lp.upperPct;
-  if (!Number.isInteger(range) || range < 2 || range > 85) return null;
-  const pair = `${lp.baseAsset}/${lp.quoteAsset}`;
-  const parsed = explicitReplayPair(pair);
-  if (parsed?.baseAsset !== lp.baseAsset.toUpperCase() || parsed.quoteAsset !== lp.quoteAsset.toUpperCase() ||
-      (inTokens && !replayCapitalSide(ir))) return null;
-  return isVi
-    ? `Backtest ${days} ngày LP ${pair} ±${range}% vốn ${capital}`
-    : `Backtest ${pair} CLMM LP ±${range}% for ${days} days with ${capital}`;
-}
-
 export function GenUiPanel(props: GenUiPanelProps) {
   const { t } = useLanguage();
   if (
@@ -192,6 +130,7 @@ function SimulationPanel({
   onOpenExecutionFlow,
   onApplyAmountToSwap,
   onRunPrompt,
+  onRefreshPlan,
   onOpenPortfolio,
   walletAddress,
   walletProvider,
@@ -225,6 +164,8 @@ function SimulationPanel({
 
   const strategyRuns = useWorkbenchStore((s) => s.strategyRuns);
   const allPools = useWorkbenchStore((s) => s.pools);
+  const tradingMode = useWorkbenchStore((s) => s.tradingMode);
+  const paperWallet = useWorkbenchStore((s) => s.paperWallet);
   const selectedNodeId = useWorkbenchStore((s) => s.selectedNodeId);
   const updateNode = useWorkbenchStore((s) => s.updateNode);
 
@@ -375,16 +316,42 @@ function SimulationPanel({
     [node, localizedTitle, livePool?.address, effectiveSpec, values]
   );
 
+  const walletExecutionReadOnly = useMemo(() => {
+    if (!effectiveSpec.walletExecution || tradingMode !== "demo") return false;
+    const candidatePools = livePool ? [livePool, ...allPools] : allPools;
+    const livePrices =
+      liveTickSpot !== null && coupledTarget.mint
+        ? { [coupledTarget.mint]: liveTickSpot }
+        : undefined;
+    return demoWalletLedgerReadOnly(paperWallet, candidatePools, livePrices);
+  }, [effectiveSpec.walletExecution, tradingMode, paperWallet, livePool, allPools, liveTickSpot, coupledTarget.mint]);
+
+  const [expiryTick, setExpiryTick] = useState(0);
+  const planExpiryMs = planExpiryAtClientMs(effectiveSpec);
+  useEffect(() => {
+    if (planExpiryMs === null) return;
+    const delay = planExpiryMs - Date.now() + 25;
+    if (delay <= 0) return;
+    const clampedDelay = Math.min(delay, 2_147_483_647);
+    const timer = window.setTimeout(() => {
+      setExpiryTick((n) => n + 1);
+    }, clampedDelay);
+    return () => window.clearTimeout(timer);
+  }, [planExpiryMs, expiryTick]);
+
   const flowConfig = useMemo(
-    () =>
-      buildExecutionFlowFromGenUi({
+    () => {
+      void expiryTick;
+      return buildExecutionFlowFromGenUi({
         genUiNode: liveLinkedNode,
         pool: livePool,
         allPools,
         isVi,
+        walletReadOnly: walletExecutionReadOnly,
         preEvaluated: evaluated,
-      }),
-    [liveLinkedNode, livePool, allPools, isVi, evaluated]
+      });
+    },
+    [liveLinkedNode, livePool, allPools, isVi, walletExecutionReadOnly, evaluated, expiryTick]
   );
 
   const liveStepsPreview = useMemo(
@@ -508,7 +475,17 @@ function SimulationPanel({
     ? latestLinkedRun.steps.filter((s) => s.state === "executed").length
     : 0;
   const totalFlowSteps = liveStepsPreview.length;
-  const projection = executionIssue(effectiveSpec, livePool);
+  const projection = useMemo(() => {
+    void expiryTick;
+    return executionIssue(effectiveSpec, livePool, undefined, {
+      walletReadOnly: walletExecutionReadOnly,
+      pools: allStorePools,
+    });
+  }, [effectiveSpec, livePool, walletExecutionReadOnly, allStorePools, expiryTick]);
+  const refreshTarget = useMemo(
+    () => (projection === "stale" ? buildRefreshTarget(node, effectiveSpec, values) : null),
+    [projection, node, effectiveSpec, values]
+  );
   const refreshPrompt = projection === "stale"
     ? node?.sourcePrompt?.trim() || buildFallbackRefreshPrompt(effectiveSpec, values, isVi)
     : null;
@@ -1254,12 +1231,18 @@ function SimulationPanel({
 
       {projection && <div role="status" className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-400/25 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
         {projectionNotice(projection, isVi)}
-        {projection === "stale" && onRunPrompt && refreshPrompt && (
+        {projection === "stale" && (onRefreshPlan || onRunPrompt) && refreshPrompt && (
           <button
             type="button"
             data-testid="genui-refresh-plan-btn"
             disabled={isAiRunning}
-            onClick={() => onRunPrompt(refreshPrompt)}
+            onClick={() => {
+              if (onRefreshPlan && refreshTarget) {
+                onRefreshPlan(refreshPrompt, refreshTarget);
+              } else {
+                onRunPrompt?.(refreshPrompt);
+              }
+            }}
             className="shrink-0 rounded border border-amber-300/40 bg-amber-400/15 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-400/25 disabled:opacity-50"
           >
             {t("Cập nhật dữ liệu", "Refresh plan")}
@@ -1279,7 +1262,18 @@ function SimulationPanel({
           onChangeValue={onChangeValue}
           onResetValues={onResetValues}
           onApplyAmountToSwap={projection || !onApplyAmountToSwap ? undefined : (...args) => {
-            const issue = executionIssue(effectiveSpec, livePool);
+            const state = useWorkbenchStore.getState();
+            const liveReadOnly =
+              Boolean(effectiveSpec.walletExecution) &&
+              state.tradingMode === "demo" &&
+              demoWalletLedgerReadOnly(
+                state.paperWallet,
+                livePool ? [livePool, ...state.pools] : state.pools,
+              );
+            const issue = executionIssue(effectiveSpec, livePool, undefined, {
+              walletReadOnly: liveReadOnly,
+              pools: state.pools,
+            });
             if (issue) toast.warning(projectionNotice(issue, isVi));
             else onApplyAmountToSwap(...args);
           }}

@@ -1008,7 +1008,10 @@ async function crossIntelResponse(poolParam: string, mintParam: string, symbolPa
       setBoundedMap(crossIntelCache, `${data.poolAddress}::${data.baseMint}`, entry);
     }
     return NextResponse.json(data, {
-      headers: { "Cache-Control": "public, s-maxage=20, stale-while-revalidate=40" },
+      headers: {
+        "Cache-Control": "public, s-maxage=20, stale-while-revalidate=40",
+        "X-Server-Time-Ms": String(Date.now()),
+      },
     });
   } catch (err) {
     if (err instanceof CrossIntelBadRequestError || err instanceof CrossIntelNotFoundError) {

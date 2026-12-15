@@ -159,6 +159,11 @@ export function compileDcaLeg(
     };
 
     const isSameAsset = sameOnChainAsset(trancheInputSym, leg.asset);
+    const trancheInputMint = (ctx.resolveMint ?? resolveKnownMint)(trancheInputSym);
+    const walletTokenQtyExpr =
+      leg.funding.source === "wallet" && sameOnChainAsset(trancheInputSym, ir.capital.symbol)
+        ? ctx.walletTokenQtyExprById?.get(leg.id)
+        : undefined;
     executionSteps.push({
       id: stepId,
       protocol: isSameAsset ? "reserve" : "jupiter",
@@ -180,6 +185,12 @@ export function compileDcaLeg(
       inputSymbol: trancheInputSym,
       outputSymbol: leg.asset,
       amountFormula: `${budgetVar} * ${wFrac}`,
+      ...(walletTokenQtyExpr
+        ? {
+            tokenAmountFormula: wFrac === 1 ? walletTokenQtyExpr : `(${walletTokenQtyExpr}) * ${wFrac}`,
+            tokenAmountUnit: trancheInputSym,
+          }
+        : {}),
       ...(!isImmediate ? { conditionFormula: `shockPct <= ${tr.triggerDropPct}` } : {}),
       fundingSource:
         leg.funding.source === "wallet"
@@ -188,6 +199,7 @@ export function compileDcaLeg(
             ? "borrowed"
             : "prior-step",
       ...(parentStepId ? { dependsOnStepId: parentStepId, dependsOnStepIds: [parentStepId] } : {}),
+      ...(trancheInputMint ? { inputMint: trancheInputMint } : {}),
       ...(assetMint ? { outputMint: assetMint } : {}),
       ...(assetPool?.address ? { poolAddress: assetPool.address } : {}),
       deepLinkUrl: "https://jup.ag/limit",
@@ -228,6 +240,7 @@ export function compileDcaLeg(
       dependsOnStepId: firstTrancheId,
       dependsOnStepIds: [firstTrancheId],
       ...(assetMint ? { inputMint: assetMint } : {}),
+      outputMint: resolveKnownMint("USDC"),
       deepLinkUrl: "https://jup.ag/limit",
     });
     executionEdges.push({
@@ -261,6 +274,7 @@ export function compileDcaLeg(
       dependsOnStepId: firstTrancheId,
       dependsOnStepIds: [firstTrancheId],
       ...(assetMint ? { inputMint: assetMint } : {}),
+      outputMint: resolveKnownMint("USDC"),
       deepLinkUrl: "https://jup.ag/limit",
     });
     executionEdges.push({

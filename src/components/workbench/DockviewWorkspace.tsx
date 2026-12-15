@@ -325,6 +325,7 @@ export interface DockviewWorkspaceProps {
     comment: string
   ) => void;
   onRunPrompt: (prompt: string) => void;
+  onRefreshPlan?: (prompt: string, target: import("@/lib/genui/types").RefreshPlanTarget) => void;
   onSelectNode: (nodeId: string | null) => void;
   walletAddress?: string | null;
   walletName?: string | null;
@@ -716,8 +717,8 @@ function DockCoinChartPane({
         livePriceUsd={liveTick?.priceUsd ?? null}
         liveTickDirection={liveTick?.direction}
         livePriceSource={liveTick?.source}
-        updatedAt={poolFullQuery.data?.fetchedAt ?? null}
-        isStale={poolFullQuery.isError || poolFullQuery.data?.stale}
+        updatedAt={poolFullQuery.poolPriceAt}
+        isStale={poolFullQuery.poolPriceStale}
       />
       {poolFullQuery.isError && (
         <div className="shrink-0 border-b border-border bg-surface-0 px-2.5 py-1.5">
@@ -771,6 +772,7 @@ export function DockviewWorkspace({
   onPatchGenUiSpec,
   onSubmitPinnedEdit,
   onRunPrompt,
+  onRefreshPlan,
   onSelectNode,
   walletAddress,
   walletName = null,
@@ -2083,6 +2085,26 @@ export function DockviewWorkspace({
 
     if (entry.component === "stats") {
       if (!activePool) {
+        const failedReason = activePoolAddress
+          ? failedHydratePools?.[activePoolAddress]
+          : undefined;
+        if (failedReason) {
+          return (
+            <div className="flex h-full w-full items-center justify-center bg-surface-1 p-3">
+              <PanelState
+                status="error"
+                compact
+                title={t("Không tải được pool đã chọn", "Selected pool unavailable")}
+                description={failedReason}
+                onRetry={
+                  onRetryHydratePool && activePoolAddress
+                    ? () => onRetryHydratePool(activePoolAddress)
+                    : undefined
+                }
+              />
+            </div>
+          );
+        }
         if (poolsError && pools.length === 0) {
           return (
             <div className="flex h-full w-full items-center justify-center bg-surface-1 p-3">
@@ -2107,8 +2129,8 @@ export function DockviewWorkspace({
             open
             className="w-full"
             pool={activePool}
-            poolPriceAt={poolFullQuery.data?.fetchedAt}
-            poolPriceStale={Boolean(poolFullQuery.isError || poolFullQuery.data?.stale)}
+            poolPriceAt={poolFullQuery.poolPriceAt}
+            poolPriceStale={poolFullQuery.poolPriceStale}
             error={poolFullQuery.isError ? (poolFullQuery.error instanceof Error ? poolFullQuery.error.message : "Failed to load pool") : null}
             onRetry={() => void poolFullQuery.refetch()}
             poolDetail={poolDetail}
@@ -2336,6 +2358,7 @@ export function DockviewWorkspace({
               }
               onApplyAmountToSwap={onApplyAmountToSwap}
               onRunPrompt={onRunPrompt}
+              onRefreshPlan={onRefreshPlan}
               onOpenPortfolio={onOpenPortfolioTab}
               walletAddress={walletAddress}
               walletProvider={walletProvider}
@@ -2374,6 +2397,7 @@ export function DockviewWorkspace({
             onOpenExecutionFlow={onOpenExecutionFlowForNode}
             onApplyAmountToSwap={onApplyAmountToSwap}
             onRunPrompt={onRunPrompt}
+            onRefreshPlan={onRefreshPlan}
             onOpenPortfolio={onOpenPortfolioTab}
             walletAddress={walletAddress}
             walletProvider={walletProvider}

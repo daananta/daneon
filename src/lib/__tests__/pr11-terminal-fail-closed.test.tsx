@@ -53,16 +53,19 @@ function quoteResponse(params: URLSearchParams) {
   const outAmountUi = inAmountUi * price(inputMint) / price(outputMint) * 0.999;
   const outAmount = String(Math.floor(outAmountUi * 10 ** outputDecimals));
   const observedAt = Date.now();
-  return Response.json({
-    fetchedAt: new Date(observedAt).toISOString(),
-    quote: {
-      network: "solana", source: "jupiter-live", observedAt, inputMint, outputMint, inAmount, outAmount,
-      inputDecimals, outputDecimals, inAmountUi,
-      outAmountUi: Number(outAmount) / 10 ** outputDecimals, otherAmountThreshold: outAmount,
-      slippageBps: Number(params.get("slippageBps")), priceImpactPct: 0.1, dexLabels: ["Orca"],
-      routePlan: [{ dexLabel: "Orca", ammKey: SOL_POOL.address, inputMint, outputMint, percent: 100 }],
+  return Response.json(
+    {
+      fetchedAt: new Date(observedAt).toISOString(),
+      quote: {
+        network: "solana", source: "jupiter-live", observedAt, inputMint, outputMint, inAmount, outAmount,
+        inputDecimals, outputDecimals, inAmountUi,
+        outAmountUi: Number(outAmount) / 10 ** outputDecimals, otherAmountThreshold: outAmount,
+        slippageBps: Number(params.get("slippageBps")), priceImpactPct: 0.1, dexLabels: ["Orca"],
+        routePlan: [{ dexLabel: "Orca", ammKey: SOL_POOL.address, inputMint, outputMint, percent: 100 }],
+      },
     },
-  });
+    { headers: { Date: new Date(observedAt).toUTCString() } },
+  );
 }
 
 function renderLiveBuy(pool: typeof SOL_POOL, readIntel: () => Response | Promise<Response>) {

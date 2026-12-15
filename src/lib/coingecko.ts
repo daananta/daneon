@@ -5,7 +5,17 @@ import { clmmVenue, marketFee, modelFeeApr } from "./market-risk/pool-fees";
 import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
 import { setBoundedMap } from "./rate-limit";
 import { globalSingleton, raceWithSignal } from "./server-state";
-import { boundary, closedCandles, DAY_SEC, FOUR_HOURS_SEC, poolReplayPath, seriesError, type CandleError } from "./market-risk/closed-candles";
+import {
+  boundary,
+  closedCandles,
+  DAY_SEC,
+  FOUR_HOURS_SEC,
+  poolReplayPath,
+  ROLLOVER_GRACE_MS,
+  seriesError,
+  seriesErrorWithGrace,
+  type CandleError,
+} from "./market-risk/closed-candles";
 import { amount, CONCENTRATION, fresh } from "./market-risk/policy";
 import { holderShare, tokenQuality } from "./market-risk/observations";
 import { activity } from "./market-risk/trading-activity";
@@ -540,7 +550,9 @@ async function loadSolanaPools(
   const snapshot = (entry: NonNullable<typeof cached>, stale: boolean) => ({
     pools: entry.data, source: entry.source, fetchedAt: new Date(entry.observedAt).toISOString(), stale,
   });
-  if (cached && cached.expiresAt > Date.now()) return snapshot(cached, false);
+  const hasFreshClmm = (entry: NonNullable<typeof cached>, nowMs: number) =>
+    !entry.data.some(p => p.clmmObservation && nowMs - p.clmmObservation.observedAt >= 115_000);
+  if (cached && cached.expiresAt > Date.now() && hasFreshClmm(cached, Date.now())) return snapshot(cached, false);
 
   let lastError: string | undefined;
 
@@ -667,8 +679,23 @@ async function loadSolanaPools(
             estimatedBaseApr: modelFeeApr(pool.volume24hUsd, pool.reserveUsd, fee ? fee.feeTierBps : pool.feeTierBps) };
         });
       }
-      const entry = { data: pools, expiresAt: observedAt + POOLS_TTL_MS, source, observedAt };
-      setBoundedMap(poolCache, cacheKey, entry);
+      const nowMs = Date.now();
+      const clmmTimes = pools
+        .map(p => p.clmmObservation?.observedAt)
+        .filter((t): t is number => typeof t === "number" && Number.isFinite(t) && t > 0);
+      const oldestClmm = clmmTimes.length ? Math.min(...clmmTimes) : null;
+      const hasMissingClmm = pools.some(p => clmmVenue(p.dexId) && !p.clmmObservation);
+      let expiresAt = observedAt + POOLS_TTL_MS;
+      if (oldestClmm !== null) {
+        expiresAt = Math.min(expiresAt, oldestClmm + 115_000);
+      }
+      if (hasMissingClmm) {
+        expiresAt = Math.min(expiresAt, nowMs + 5_000);
+      }
+      const entry = { data: pools, expiresAt, source, observedAt };
+      if (expiresAt > nowMs) {
+        setBoundedMap(poolCache, cacheKey, entry);
+      }
       return snapshot(entry, false);
     }
 
@@ -718,8 +745,9 @@ export async function fetchPoolOhlcv90d(
   const key = JSON.stringify([poolAddress, market.baseMint, market.quoteMint, dailyOnly]);
   const cached = ohlcvCache.get(key);
   const current = (entry: OhlcvCacheEntry) => {
+    const now = Date.now();
     const step = entry.timeframe === "day" ? DAY_SEC : FOUR_HOURS_SEC;
-    return !seriesError(entry.data, boundary(Date.now(), step), step);
+    return !seriesErrorWithGrace(entry.data, boundary(now, step), step, now);
   };
   const snapshot = (entry: OhlcvCacheEntry, stale: boolean) => ({
     candles: entry.data, source: entry.source, observedAt: entry.observedAt,
@@ -730,20 +758,30 @@ export async function fetchPoolOhlcv90d(
   for (const timeframe of ["day", "hour"] as const) {
     if (dailyOnly && timeframe === "hour") break;
     const step = timeframe === "day" ? DAY_SEC : FOUR_HOURS_SEC;
-    const through = boundary(Date.now(), step);
+    const reqNow = Date.now();
+    const through = boundary(reqNow, step);
     try {
       const { json, source, observedAt } = await fetchPoolReplayBars(poolAddress, timeframe, "usd", through - 1);
-      const parsed = closedCandles(json, { ...market, step, through, rejectDuplicates: true });
+      let parsed = closedCandles(json, { ...market, step, through, rejectDuplicates: true });
       if (parsed.error) {
         ohlcvCache.delete(key);
         return unavailable(parsed.error);
+      }
+      if (
+        reqNow >= through * 1000 &&
+        reqNow - through * 1000 < ROLLOVER_GRACE_MS &&
+        seriesError(parsed.candles, through, step) === "stale-history" &&
+        parsed.candles.at(-1)?.timestamp === through - 2 * step
+      ) {
+        const graceParsed = closedCandles(json, { ...market, step, through: through - step, rejectDuplicates: true });
+        if (!graceParsed.error) parsed = graceParsed;
       }
       const candles = parsed.candles;
       if (candles.length < 3) {
         ohlcvCache.delete(key);
         continue;
       }
-      const issue = seriesError(candles, through, step);
+      const issue = seriesErrorWithGrace(candles, through, step, reqNow);
       if (issue || !fresh(observedAt, Date.now(), OHLCV_TTL_MS)) {
         ohlcvCache.delete(key);
         return unavailable(issue ?? "stale-history");

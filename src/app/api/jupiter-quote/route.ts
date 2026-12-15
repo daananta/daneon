@@ -21,6 +21,7 @@ export async function GET(request: NextRequest) {
   try {
     const response = await getQuote(request);
     response.headers.set("Cache-Control", "no-store");
+    response.headers.set("X-Server-Time-Ms", String(Date.now()));
     return response;
   } catch (err) {
     const headers = { "Cache-Control": "no-store" };
@@ -119,6 +120,7 @@ async function getQuote(request: NextRequest) {
       quote: bundle.quote,
       comparisonCurve: bundle.comparisonCurve,
       fetchedAt: bundle.fetchedAt,
+      serverNowMs: Date.now(),
     });
   }
 

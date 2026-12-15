@@ -11,10 +11,30 @@ export const MARKET = {
   maxPools: 12,
   maxAgeMs: 120_000,
   holderAgeMs: 86_400_000,
+  usdcEstimateAgeMs: 900_000,
 } as const;
 
 export function fresh(observedAt: number, now: number, maxAge: number = MARKET.maxAgeMs) {
   return Number.isFinite(observedAt) && observedAt > 0 && observedAt <= now && now - observedAt < maxAge;
+}
+
+export function estimateFresh(
+  estimate: { solAt: number; usdcAt: number; rpcAt: number; validUntil?: number } | null | undefined,
+  now: number,
+): boolean {
+  if (!estimate) return false;
+  if (estimate.validUntil !== undefined && (!Number.isFinite(estimate.validUntil) || now >= estimate.validUntil)) {
+    return false;
+  }
+  return (
+    fresh(estimate.rpcAt, now, MARKET.maxAgeMs) &&
+    fresh(estimate.solAt, now, MARKET.maxAgeMs) &&
+    fresh(estimate.usdcAt, now, MARKET.usdcEstimateAgeMs)
+  );
+}
+
+export function isFreshNow(observedAt: number | null | undefined, maxAge: number = MARKET.maxAgeMs): boolean {
+  return observedAt != null && fresh(observedAt, Date.now(), maxAge);
 }
 
 /** A partial top-holder list cannot establish the Top 10 share. */

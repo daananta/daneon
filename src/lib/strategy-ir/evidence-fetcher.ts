@@ -4,7 +4,7 @@ import {
   isTrustedPoolForBaseSymbol,
   selectBestPoolForSymbol,
 } from "@/lib/genui/tools";
-import { matchesLpVenue } from "@/lib/market-risk/pool-fees";
+import { clmmVenue, matchesLpVenue } from "@/lib/market-risk/pool-fees";
 import type { SolanaPool } from "@/lib/types";
 import { sameOnChainAsset } from "./assets";
 import { MissingMarketEvidence, stableMark } from "./formula-helpers";
@@ -42,6 +42,8 @@ export async function fetchEvidenceForStrategyIR(params: {
   runner: AgentToolRunner;
   activePoolMeta: SolanaPool | null;
   activePoolAddress?: string;
+  expectedPrimaryMint?: string;
+  expectedVenue?: string;
   replayDays?: number;
   resolvedBoardPools: SolanaPool[];
   signal?: AbortSignal;
@@ -119,18 +121,32 @@ export async function fetchEvidenceForStrategyIR(params: {
   };
   const resolveSymbolPool = async (symbol: string): Promise<SolanaPool | null> => {
     if (isStableAsset(symbol) && ir.mode !== "token-audit") return null;
+    const isPrimaryTarget = sameOnChainAsset(symbol, req.primaryAsset);
+    const mustMatchMint = isPrimaryTarget ? params.expectedPrimaryMint : undefined;
+    const mustMatchVenue = isPrimaryTarget ? params.expectedVenue : undefined;
+    const matchesTarget = (p: SolanaPool | null): p is SolanaPool =>
+      Boolean(
+        p &&
+        isTrustedPoolForBaseSymbol(p, symbol) &&
+        (!mustMatchMint || p.baseMint === mustMatchMint) &&
+        (!mustMatchVenue || p.dexId === mustMatchVenue),
+      );
     if (activePoolMeta && activePoolMeta.baseSymbol.toUpperCase() === symbol.toUpperCase() &&
-        !isTrustedPoolForBaseSymbol(activePoolMeta, symbol)) throw new MissingMarketEvidence(symbol);
-    const pinned = isTrustedPoolForBaseSymbol(activePoolMeta, symbol) ? activePoolMeta : null;
-    const known = [...runner.evidence.pools, ...resolvedBoardPools].filter(p => isTrustedPoolForBaseSymbol(p, symbol));
+        !matchesTarget(activePoolMeta)) throw new MissingMarketEvidence(symbol);
+    const pinned = matchesTarget(activePoolMeta) ? activePoolMeta : null;
+    const known = [...runner.evidence.pools, ...resolvedBoardPools].filter(matchesTarget);
     if (!pinned && new Set(known.map(p => p.baseMint)).size > 1) throw new AmbiguousMint(symbol);
     const existing = pinned ?? selectBestPoolForSymbol(known, symbol);
     if (existing) {
       seedPool(existing);
       return existing;
     }
+    if (mustMatchMint && params.activePoolAddress) {
+      // Refreshing a pinned pool must never substitute a different pool/mint by ticker search.
+      throw new MissingMarketEvidence(symbol);
+    }
     await searchSymbol(symbol);
-    const matches = runner.evidence.pools.filter(p => isTrustedPoolForBaseSymbol(p, symbol));
+    const matches = runner.evidence.pools.filter(matchesTarget);
     if (new Set(matches.map(p => p.baseMint)).size > 1) throw new AmbiguousMint(symbol);
     const found = selectBestPoolForSymbol(matches, symbol);
     if (found) seedPool(found);
@@ -143,7 +159,9 @@ export async function fetchEvidenceForStrategyIR(params: {
   for (const leg of ir.legs) {
     if (leg.kind !== "clmm-lp" || leg.dex === "model") continue;
     if (!runner.evidence.pools.some(p => isTrustedPoolForBaseSymbol(p, leg.baseAsset) &&
-        sameOnChainAsset(p.quoteSymbol, leg.quoteAsset) && matchesLpVenue(p.dexId, leg.dex))) {
+        sameOnChainAsset(p.quoteSymbol, leg.quoteAsset) &&
+        (clmmVenue(p.dexId) === leg.dex || matchesLpVenue(p.dexId, leg.dex)) &&
+        (clmmVenue(p.dexId) === leg.dex))) {
       await searchSymbol(leg.baseAsset);
     }
   }

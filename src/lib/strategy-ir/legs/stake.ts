@@ -5,7 +5,7 @@ import type {
   GenUiInputSpec,
 } from "@/lib/genui-engine";
 import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
-import { resolveWalletAsset } from "../assets";
+import { resolveWalletAsset, sameOnChainAsset } from "../assets";
 import {
   assetShockMultiplierFormula,
   clampNum,
@@ -74,9 +74,13 @@ export function compileStakeLeg(
   const parentStepId = parentFrag?.outputStepId;
   const inputMint = resolveKnownMint(leg.inputAsset);
   const outputMint = resolveKnownMint(leg.outputAsset);
+  const walletTokenQtyExpr =
+    leg.funding.source === "wallet" && sameOnChainAsset(leg.inputAsset, ir.capital.symbol)
+      ? ctx.walletTokenQtyExprById?.get(leg.id)
+      : undefined;
   const isTokenCapitalSol =
     ir.capital.denomination === "token" &&
-    ir.capital.symbol.toUpperCase() === "SOL" &&
+    sameOnChainAsset(ir.capital.symbol, leg.inputAsset) &&
     leg.funding.source === "wallet";
 
   const executionSteps: GenUiExecutionStepSpec[] = [
@@ -95,8 +99,8 @@ export function compileStakeLeg(
       amountFormula: budgetVar,
       ...(isTokenCapitalSol
         ? {
-            tokenAmountFormula: `safeDiv(${budgetVar}, max(${solPriceExpr}, 0.0001))`,
-            tokenAmountUnit: "SOL",
+            tokenAmountFormula: walletTokenQtyExpr ?? `safeDiv(${budgetVar}, max(${solPriceExpr}, 0.0001))`,
+            tokenAmountUnit: leg.inputAsset,
           }
         : {}),
       fundingSource:

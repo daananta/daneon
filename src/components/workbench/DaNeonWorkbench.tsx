@@ -234,6 +234,7 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
   const savedWorkspaces = useWorkbenchStore((s) => s.savedWorkspaces);
   const setSavedWorkspaces = useWorkbenchStore((s) => s.setSavedWorkspaces);
   const setActiveWorkspaceName = useWorkbenchStore((s) => s.setActiveWorkspaceName);
+  const bumpWorkspaceSession = useWorkbenchStore((s) => s.bumpWorkspaceSession);
   const focusNodeRequest = useWorkbenchStore((s) => s.focusNodeRequest);
   const requestFocusNode = useWorkbenchStore((s) => s.requestFocusNode);
   const swapAmountPrefill = useWorkbenchStore((s) => s.swapAmountPrefill);
@@ -274,6 +275,7 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
     text: string;
     seq: number;
     pinnedTarget?: PinnedElementContext | null;
+    refreshTarget?: import("@/lib/genui/types").RefreshPlanTarget | null;
   } | null>(null);
   const [externalPrompt, setExternalPrompt] = useState<{
     id: number;
@@ -628,8 +630,7 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
 
   const activePool = useMemo(() => {
     if (activePoolAddress) {
-      const hit = poolsByAddress.get(activePoolAddress);
-      if (hit) return hit;
+      return poolsByAddress.get(activePoolAddress) ?? null;
     }
     if (topPoolsQuery.isPending) return null;
     const source =
@@ -1053,6 +1054,9 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
 
   const handleLoadWorkspace = useCallback(
     (ws: SavedWorkspaceRecord) => {
+      bumpWorkspaceSession();
+      pendingAiNodeIdRef.current = null;
+      setPendingAiNodeId(null);
       setGraph(ws.graph);
       setActiveWorkspaceName(ws.name);
       if (ws.activePoolAddress) {
@@ -1067,6 +1071,7 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
       toast.success(`${tk("workspaceLoaded")}: ${ws.name}`);
     },
     [
+      bumpWorkspaceSession,
       setGraph,
       setActiveWorkspaceName,
       setActivePoolAddress,
@@ -1079,6 +1084,9 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
   const handleRunSlashCommand = useCallback(
     (cmd: ParsedSlashCommand): string => {
       if (cmd.kind === "reset") {
+        bumpWorkspaceSession();
+        pendingAiNodeIdRef.current = null;
+        setPendingAiNodeId(null);
         setActiveWorkspaceName("");
         setQuickAskInput("");
         setQuickAskFocused(false);
@@ -1253,6 +1261,7 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
       return msg;
     },
     [
+      bumpWorkspaceSession,
       setActiveWorkspaceName,
       handleChangeGraph,
       handleSaveWorkspace,
@@ -1274,6 +1283,22 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
       setExternalPromptRequest({
         text: trimmed,
         seq: externalPromptSeqRef.current,
+      });
+    },
+    [setRightOpen]
+  );
+
+  // Refresh a stale GenUI plan pinned to its original mint, pool, venue, and structured intent
+  const handleRefreshPlan = useCallback(
+    (prompt: string, refreshTarget: import("@/lib/genui/types").RefreshPlanTarget) => {
+      const trimmed = prompt.trim();
+      if (!trimmed) return;
+      setRightOpen(true);
+      externalPromptSeqRef.current += 1;
+      setExternalPromptRequest({
+        text: trimmed,
+        seq: externalPromptSeqRef.current,
+        refreshTarget,
       });
     },
     [setRightOpen]
@@ -1722,8 +1747,59 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
         focusTargetId = targetNewTabId;
       }
 
+      const collectReservedIds = (nodes: WhiteboardNodeItem[]) => {
+        const used = new Set<string>(curState.retiredNodeIds);
+        for (const n of nodes) {
+          used.add(n.id);
+          if (n.executionFlowConfig?.sourceGenUiNodeId) {
+            used.add(n.executionFlowConfig.sourceGenUiNodeId);
+          }
+        }
+        return used;
+      };
+
+      const remapAddedNodes = (
+        additions: WhiteboardNodeItem[],
+        usedIds: Set<string>,
+      ) => {
+        const idRemap = new Map<string, string>();
+        for (const n of additions) {
+          const isReplacedTarget = Boolean(targetStillExists && n.id === targetNewTabId);
+          if (!isReplacedTarget && usedIds.has(n.id)) {
+            const freshId = createUniqueNodeId(n.kind, usedIds);
+            idRemap.set(n.id, freshId);
+            usedIds.add(freshId);
+          } else {
+            usedIds.add(n.id);
+          }
+        }
+        if (idRemap.size === 0) return { nodes: additions, idRemap };
+        if (focusTargetId && idRemap.has(focusTargetId)) {
+          focusTargetId = idRemap.get(focusTargetId)!;
+        }
+        const nodes = additions.map((n) => {
+          const nextId = idRemap.get(n.id) ?? n.id;
+          const srcRef = n.executionFlowConfig?.sourceGenUiNodeId;
+          const nextSrcRef = srcRef ? idRemap.get(srcRef) ?? srcRef : srcRef;
+          if (nextId === n.id && nextSrcRef === srcRef) return n;
+          return {
+            ...n,
+            id: nextId,
+            ...(n.executionFlowConfig && nextSrcRef !== srcRef
+              ? {
+                  executionFlowConfig: {
+                    ...n.executionFlowConfig,
+                    sourceGenUiNodeId: nextSrcRef,
+                  },
+                }
+              : {}),
+          };
+        });
+        return { nodes, idRemap };
+      };
+
       if (result.action === "tail_chain" || result.action === "branch") {
-        // Keep tabs opened during streaming without undoing the planner's wallet deduplication.
+        // Merge ONLY newly added nodes onto the CURRENT live board so closed tabs/edges never resurrect.
         const rebalanceTitles = new Set<string>();
         for (const { kind, genUiApp, title } of newlyAddedNodes) {
           if (kind !== "genui-app" || !genUiApp) continue;
@@ -1731,19 +1807,52 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
             w.type === "holdings-audit" || (w.type === "historical-backtest" && w.strategy === "wallet-rebalance")
           )) rebalanceTitles.add(title.toLowerCase());
         }
-        const finalIdSet = new Set(finalNodes.map(n => n.id));
-        const preserved = curState.graph.nodes.filter(n => !finalIdSet.has(n.id) &&
-          !(n.kind === "genui-app" && rebalanceTitles.has(n.title.toLowerCase())));
-        finalNodes = [...finalNodes, ...preserved];
-        const edgeIds = new Set(finalEdges.map(e => e.id));
-        const keptIds = new Set(finalNodes.map(n => n.id));
-        finalEdges = [...finalEdges, ...curState.graph.edges.filter(e =>
-          !edgeIds.has(e.id) && keptIds.has(e.source) && keptIds.has(e.target))];
+        const baseLiveNodes = curState.graph.nodes.filter(
+          (n) =>
+            !(targetStillExists && n.id === targetNewTabId && n.kind === "new-tab") &&
+            !(n.kind === "genui-app" && rebalanceTitles.has(n.title.toLowerCase()))
+        );
+        const rawAdditions = finalNodes.filter((n) => newlyAddedSet.has(n.id));
+        const { nodes: mergedAdditions, idRemap } = remapAddedNodes(
+          rawAdditions,
+          collectReservedIds(baseLiveNodes)
+        );
+        finalNodes = [...baseLiveNodes, ...mergedAdditions];
+        const keptIds = new Set(finalNodes.map((n) => n.id));
+        const addedIdSet = new Set(mergedAdditions.map((n) => n.id));
+        const liveEdges = curState.graph.edges.filter(
+          (e) => keptIds.has(e.source) && keptIds.has(e.target)
+        );
+        const liveEdgeIds = new Set(liveEdges.map((e) => e.id));
+        const addedEdges = finalEdges
+          .map((e) => ({
+            ...e,
+            source: idRemap.get(e.source) ?? e.source,
+            target: idRemap.get(e.target) ?? e.target,
+          }))
+          .filter(
+            (e) =>
+              !liveEdgeIds.has(e.id) &&
+              (addedIdSet.has(e.source) || addedIdSet.has(e.target)) &&
+              keptIds.has(e.source) &&
+              keptIds.has(e.target)
+          );
+        finalEdges = [...addedEdges, ...liveEdges];
       } else if (result.action === "replace" && curState.graph.nodes.length) {
         // A chart can finish bootstrapping while the planner still sees an empty board.
-        const additions = finalNodes.filter(n => newlyAddedSet.has(n.id) && n.kind !== "pool-root");
-        const addedIds = new Set(additions.map(n => n.id));
-        finalNodes = [...curState.graph.nodes.filter(n => !addedIds.has(n.id)), ...additions];
+        // Never overwrite colliding non-launcher tabs on the live board.
+        const baseLiveNodes = curState.graph.nodes.filter(
+          (n) => !(targetStillExists && n.id === targetNewTabId && n.kind === "new-tab")
+        );
+        const rawAdditions = finalNodes.filter(
+          (n) => newlyAddedSet.has(n.id) && n.kind !== "pool-root"
+        );
+        const { nodes: additions, idRemap } = remapAddedNodes(
+          rawAdditions,
+          collectReservedIds(baseLiveNodes)
+        );
+        const addedIds = new Set(additions.map((n) => n.id));
+        finalNodes = [...baseLiveNodes, ...additions];
         const roots = new Map<string, string>();
         for (const root of newlyAddedNodes.filter(n => n.kind === "pool-root")) {
           const chart = curState.graph.nodes.find(n => n.kind === "pool-root" && n.poolAddress === root.poolAddress);
@@ -1752,8 +1861,16 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
         const keptIds = new Set(finalNodes.map(n => n.id));
         const edgeIds = new Set(curState.graph.edges.map(e => e.id));
         const addedEdges = finalEdges
+          .map((e) => {
+            const mappedSource = idRemap.get(e.source) ?? e.source;
+            const mappedTarget = idRemap.get(e.target) ?? e.target;
+            return {
+              ...e,
+              source: roots.get(mappedSource) ?? mappedSource,
+              target: roots.get(mappedTarget) ?? mappedTarget,
+            };
+          })
           .filter(e => !edgeIds.has(e.id) && (addedIds.has(e.source) || addedIds.has(e.target)))
-          .map(e => ({ ...e, source: roots.get(e.source) ?? e.source, target: roots.get(e.target) ?? e.target }))
           .filter(e => keptIds.has(e.source) && keptIds.has(e.target));
         finalEdges = [...curState.graph.edges, ...addedEdges];
       } else if (result.action === "update_genui" && result.updatedNodeId) {
@@ -2198,6 +2315,7 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
               onPatchGenUiSpec={handlePatchGenUiSpec}
               onSubmitPinnedEdit={handleSubmitPinnedEdit}
               onRunPrompt={handleRunPrompt}
+              onRefreshPlan={handleRefreshPlan}
               onSelectNode={handleSelectNode}
               walletAddress={wallet?.address ?? null}
               walletName={wallet?.walletName ?? null}

@@ -6,7 +6,7 @@ import { SOL_MINT, USDC_MINT, TOKEN_PROGRAM_ID } from "../solana-onchain";
 import { JITOSOL_MINT, PROTOCOL_PROGRAM_IDS } from "../protocol-simulate";
 import { getPrimaryRpcCandidates, JITO_STAKE_POOL_ADDRESS, KAMINO_MAIN_MARKET_ADDRESS as market } from "../protocol-tx/rpc";
 import { isRpcBackedOff, recordRpcFailure } from "../rpc-backoff";
-import { amount, fresh } from "./policy";
+import { amount } from "./policy";
 
 // Fixed Main Market, never user-chosen addresses. This reference does not rewrite the plan.
 const metric = z.object({
@@ -149,16 +149,21 @@ async function load(collateral: Collateral) {
   return { ...pair, observedAt, rpc: null };
 }
 export type KaminoReference = Awaited<ReturnType<typeof load>>;
-const cache = new Map<Collateral, { at: number; ttlMs: number; value: Promise<KaminoReference> }>();
+const cache = new Map<Collateral, { at: number; expiresAt: number; value: Promise<KaminoReference> }>();
 export function kaminoReference(collateral: Collateral) {
   const now = Date.now();
   const cached = cache.get(collateral);
-  if (cached && fresh(cached.at, now, cached.ttlMs)) return cached.value;
+  if (cached && now >= cached.at && now < cached.expiresAt) return cached.value;
   const value = load(collateral);
-  const entry = { at: now, ttlMs: 60_000, value };
+  const entry = { at: now, expiresAt: now + 60_000, value };
   cache.set(collateral, entry);
   void value.then(result => {
-    if (result.rpc === null) entry.ttlMs = 5_000;
+    // Negative-cache backoff (5s) starts when the failure completes, without altering observedAt.
+    if (result.rpc === null) {
+      entry.expiresAt = Date.now() + 5_000;
+    } else {
+      entry.expiresAt = Math.min(entry.at + 60_000, result.observedAt + 60_000);
+    }
   }, () => {
     if (cache.get(collateral)?.value === value) cache.delete(collateral);
   });

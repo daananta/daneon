@@ -53,16 +53,20 @@ describe("in-flight terminal orders", () => {
       const inAmountUi = Number(inAmount) / 10 ** inputDecimals;
       const outAmountUi = inputMint === SOL_MINT ? inAmountUi * 100 : inAmountUi / 100;
       const outAmount = String(Math.floor(outAmountUi * 10 ** outputDecimals));
-      return Response.json({
-        fetchedAt: new Date().toISOString(),
-        quote: {
-          network: "solana", source: "jupiter-live", observedAt: Date.now(), priceImpactPct: 0.1,
-          inputMint, outputMint, inputDecimals, outputDecimals, inAmount, inAmountUi, outAmount, outAmountUi,
-          otherAmountThreshold: outAmount, slippageBps: Number(searchParams.get("slippageBps")),
-          routePlan: [{ dexLabel: "Orca", ammKey: SOL_POOL.address, inputMint, outputMint, percent: 100 }],
-          dexLabels: ["Orca"],
+      const nowMs = Date.now();
+      return Response.json(
+        {
+          fetchedAt: new Date(nowMs).toISOString(),
+          quote: {
+            network: "solana", source: "jupiter-live", observedAt: nowMs, priceImpactPct: 0.1,
+            inputMint, outputMint, inputDecimals, outputDecimals, inAmount, inAmountUi, outAmount, outAmountUi,
+            otherAmountThreshold: outAmount, slippageBps: Number(searchParams.get("slippageBps")),
+            routePlan: [{ dexLabel: "Orca", ammKey: SOL_POOL.address, inputMint, outputMint, percent: 100 }],
+            dexLabels: ["Orca"],
+          },
         },
-      });
+        { headers: { Date: new Date(nowMs).toUTCString() } },
+      );
     });
     vi.stubGlobal("fetch", fetcher);
     const panel = (walletAddress = USDC_MINT) => createElement(QueryClientProvider, { client },

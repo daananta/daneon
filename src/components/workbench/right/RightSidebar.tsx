@@ -18,11 +18,13 @@ const AI_SIDEBAR_WIDTH_STORAGE_KEY = "daneon_ai_sidebar_width_v1";
 const AI_SIDEBAR_MIN_WIDTH = 280;
 const AI_SIDEBAR_MAX_WIDTH = 640;
 
-function clampSidebarWidth(rawWidth: number): number {
-  const isDesktop = window.innerWidth >= 1024;
+function clampSidebarWidth(rawWidth: number, viewportWidth?: number): number {
+  const vw =
+    viewportWidth ?? (typeof window !== "undefined" ? window.innerWidth : 1280);
+  const isDesktop = vw >= 1024;
   const viewportMax = isDesktop
-    ? Math.max(AI_SIDEBAR_MIN_WIDTH, Math.min(AI_SIDEBAR_MAX_WIDTH, Math.floor(window.innerWidth * 0.48)))
-    : Math.min(360, Math.floor(window.innerWidth * 0.92));
+    ? Math.max(AI_SIDEBAR_MIN_WIDTH, Math.min(AI_SIDEBAR_MAX_WIDTH, Math.floor(vw * 0.48)))
+    : Math.min(360, Math.floor(vw * 0.92));
   const floor = isDesktop ? AI_SIDEBAR_MIN_WIDTH : Math.min(AI_SIDEBAR_MIN_WIDTH, viewportMax);
   return Math.round(Math.max(floor, Math.min(viewportMax, rawWidth)));
 }
@@ -34,7 +36,11 @@ export interface RightSidebarProps {
   graph: WhiteboardGraphState;
   activePoolAddress: string;
   walletAddress?: string | null;
-  externalPromptRequest?: { text: string; seq: number } | null;
+  externalPromptRequest?: {
+    text: string;
+    seq: number;
+    refreshTarget?: import("@/lib/genui/types").RefreshPlanTarget | null;
+  } | null;
   externalPrompt?: {
     id: number;
     text: string;
@@ -63,42 +69,53 @@ export function RightSidebar({
   const { t } = useLanguage();
   const [clearRequestSeq, setClearRequestSeq] = useState(0);
   const [turnsCount, setTurnsCount] = useState(0);
-  const [drawerWidth, setDrawerWidth] = useState<number | null>(null);
-  const [isDesktopViewport, setIsDesktopViewport] = useState(true);
+  const [preferredWidth, setPreferredWidth] = useState<number | null>(null);
+  const [viewportWidth, setViewportWidth] = useState<number | null>(null);
   const [isResizing, setIsResizing] = useState(false);
   const asideRef = useRef<HTMLElement | null>(null);
   const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
-  const latestWidthRef = useRef<number | null>(null);
+  const latestPreferredRef = useRef<number | null>(null);
+
+  const isDesktopViewport = viewportWidth !== null && viewportWidth >= 1024;
+  const renderedWidth =
+    isDesktopViewport && preferredWidth !== null
+      ? clampSidebarWidth(preferredWidth, viewportWidth)
+      : null;
 
   const persistWidth = useCallback((nextWidth: number | null) => {
-    latestWidthRef.current = nextWidth;
-    setDrawerWidth(nextWidth);
+    const normalized =
+      nextWidth === null
+        ? null
+        : Math.round(Math.max(AI_SIDEBAR_MIN_WIDTH, Math.min(AI_SIDEBAR_MAX_WIDTH, nextWidth)));
+    latestPreferredRef.current = normalized;
+    setPreferredWidth(normalized);
     try {
-      if (nextWidth === null) {
+      if (normalized === null) {
         window.localStorage.removeItem(AI_SIDEBAR_WIDTH_STORAGE_KEY);
       } else {
-        window.localStorage.setItem(AI_SIDEBAR_WIDTH_STORAGE_KEY, String(nextWidth));
+        window.localStorage.setItem(AI_SIDEBAR_WIDTH_STORAGE_KEY, String(normalized));
       }
     } catch {
       // Ignore storage quota/privacy mode failures
     }
   }, []);
 
-  // Hydrate saved desktop width on mount & re-clamp if viewport shrinks
+  // Hydrate saved desktop width on mount; viewport resizes only update viewportWidth without mutating preferredWidth.
   useEffect(() => {
     let cancelled = false;
     void Promise.resolve().then(() => {
       if (cancelled) return;
-      const desktop = window.innerWidth >= 1024;
-      setIsDesktopViewport(desktop);
+      setViewportWidth(window.innerWidth);
       try {
         const saved = window.localStorage.getItem(AI_SIDEBAR_WIDTH_STORAGE_KEY);
         if (saved) {
           const parsed = Number(saved);
           if (Number.isFinite(parsed) && parsed >= AI_SIDEBAR_MIN_WIDTH) {
-            const clamped = desktop ? clampSidebarWidth(parsed) : parsed;
-            latestWidthRef.current = clamped;
-            setDrawerWidth(clamped);
+            const bounded = Math.round(
+              Math.max(AI_SIDEBAR_MIN_WIDTH, Math.min(AI_SIDEBAR_MAX_WIDTH, parsed))
+            );
+            latestPreferredRef.current = bounded;
+            setPreferredWidth(bounded);
           }
         }
       } catch {
@@ -107,15 +124,7 @@ export function RightSidebar({
     });
 
     const handleWindowResize = () => {
-      const desktop = window.innerWidth >= 1024;
-      setIsDesktopViewport(desktop);
-      if (desktop && latestWidthRef.current !== null) {
-        const clamped = clampSidebarWidth(latestWidthRef.current);
-        if (clamped !== latestWidthRef.current) {
-          latestWidthRef.current = clamped;
-          setDrawerWidth(clamped);
-        }
-      }
+      setViewportWidth(window.innerWidth);
     };
     window.addEventListener("resize", handleWindowResize);
     return () => {
@@ -138,19 +147,19 @@ export function RightSidebar({
       if (!drag) return;
       // Left edge handle: dragging left (smaller clientX) widens the right sidebar
       const deltaX = drag.startX - e.clientX;
-      const next = clampSidebarWidth(drag.startWidth + deltaX);
-      latestWidthRef.current = next;
-      setDrawerWidth(next);
+      const next = clampSidebarWidth(drag.startWidth + deltaX, window.innerWidth);
+      latestPreferredRef.current = next;
+      setPreferredWidth(next);
     };
 
     const finishResize = () => {
       dragStateRef.current = null;
       setIsResizing(false);
-      if (latestWidthRef.current !== null) {
+      if (latestPreferredRef.current !== null) {
         try {
           window.localStorage.setItem(
             AI_SIDEBAR_WIDTH_STORAGE_KEY,
-            String(latestWidthRef.current)
+            String(latestPreferredRef.current)
           );
         } catch {
           // Ignore storage write errors
@@ -175,7 +184,7 @@ export function RightSidebar({
       if (e.button !== 0) return;
       e.preventDefault();
       const currentWidth =
-        latestWidthRef.current ??
+        renderedWidth ??
         asideRef.current?.getBoundingClientRect().width ??
         400;
       dragStateRef.current = {
@@ -184,27 +193,27 @@ export function RightSidebar({
       };
       setIsResizing(true);
     },
-    []
+    [renderedWidth]
   );
 
   const handleResizeKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
       const currentWidth =
-        latestWidthRef.current ??
+        renderedWidth ??
         asideRef.current?.getBoundingClientRect().width ??
         400;
       if (e.key === "ArrowLeft") {
         e.preventDefault();
-        persistWidth(clampSidebarWidth(currentWidth + 24));
+        persistWidth(clampSidebarWidth(currentWidth + 24, window.innerWidth));
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        persistWidth(clampSidebarWidth(currentWidth - 24));
+        persistWidth(clampSidebarWidth(currentWidth - 24, window.innerWidth));
       } else if (e.key === "Home") {
         e.preventDefault();
         persistWidth(null);
       }
     },
-    [persistWidth]
+    [persistWidth, renderedWidth]
   );
 
   useEffect(() => {
@@ -219,8 +228,8 @@ export function RightSidebar({
   }, [open, onClose]);
 
   const drawerStyle =
-    isDesktopViewport && drawerWidth !== null
-      ? ({ "--ai-drawer-w": `${drawerWidth}px` } as React.CSSProperties)
+    renderedWidth !== null
+      ? ({ "--ai-drawer-w": `${renderedWidth}px` } as React.CSSProperties)
       : undefined;
 
   return (
@@ -245,7 +254,7 @@ export function RightSidebar({
           aria-label={t("Chỉnh độ rộng khung Trợ lý", "Resize Assistant panel")}
           aria-valuemin={AI_SIDEBAR_MIN_WIDTH}
           aria-valuemax={AI_SIDEBAR_MAX_WIDTH}
-          aria-valuenow={drawerWidth ?? 400}
+          aria-valuenow={renderedWidth ?? 400}
           data-testid="ai-sidebar-resize-handle"
           title={t(
             "Kéo để chỉnh độ rộng · Nhấp đúp để đặt lại mặc định",

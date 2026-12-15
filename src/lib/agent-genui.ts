@@ -54,6 +54,7 @@ export type {
   ConversationTurn,
   LlmUsageTelemetry,
   PinnedElementContext,
+  RefreshPlanTarget,
 } from "@/lib/genui/types";
 export type { GenUiMathAudit } from "@/lib/genui-engine";
 export type { ExecutionFlowConfig, ExecutionStepSpec } from "@/lib/execution-flow";
@@ -164,6 +165,7 @@ async function planTurn(req: AgentGenUiRequest & { signal?: AbortSignal }): Prom
     walletAddress: connectedWalletAddress,
     demoPortfolio,
     pinnedTarget = null,
+    refreshTarget = null,
     onTrace,
     signal,
   } = req;
@@ -188,7 +190,11 @@ async function planTurn(req: AgentGenUiRequest & { signal?: AbortSignal }): Prom
   const prompt = continuePlan ? pending.amount + " " + pending.symbol + ", " + input : input;
   const terms = continuePlan ? readIntent(prompt, uiLocale) : initial;
   const ctx = selectedStrategy(pinnedTarget ? { ...req, selectedNodeId: pinnedTarget.nodeId } : req, session);
-  const effectivePoolAddr = activePoolAddress || currentGraph.nodes.find(n => n.kind === "pool-root")?.poolAddress || "";
+  const effectivePoolAddr =
+    refreshTarget?.poolAddress ||
+    activePoolAddress ||
+    currentGraph.nodes.find(n => n.kind === "pool-root")?.poolAddress ||
+    "";
   const activePool = async () => {
     if (!effectivePoolAddr) return null;
     const pool = await resolvePoolByAddress(effectivePoolAddr).catch(() => null);
@@ -340,14 +346,34 @@ async function planTurn(req: AgentGenUiRequest & { signal?: AbortSignal }): Prom
     return ask();
   }
 
-  // Resolve only the selected chart. Never fan out across all tabs or use client prices.
+  // Resolve only the selected chart (or pinned refresh target pool). Never fan out across all tabs or use client prices.
   const activePoolMeta = direct?.mode === "compare" ? null : await activePool();
+  if (refreshTarget && refreshTarget.mode !== "wallet-audit") {
+    const mismatchMsg = tr(
+      "Không thể xác minh lại đúng pool hoặc mint gốc của kế hoạch. Chưa cập nhật bảng — hãy chọn lại đúng pool.",
+      "Could not verify the original plan's pool or mint. Workspace unchanged — please re-select the target pool.",
+    );
+    if (refreshTarget.poolAddress && (!activePoolMeta || activePoolMeta.address !== refreshTarget.poolAddress)) {
+      return replyOnly(mismatchMsg);
+    }
+    if (refreshTarget.mint && activePoolMeta && activePoolMeta.baseMint !== refreshTarget.mint) {
+      return replyOnly(mismatchMsg);
+    }
+    if (refreshTarget.venue && activePoolMeta && activePoolMeta.dexId !== refreshTarget.venue) {
+      return replyOnly(mismatchMsg);
+    }
+  }
   const resolvedBoardPools = activePoolMeta ? [activePoolMeta] : [];
   const pairLabel = activePoolMeta ? activePoolMeta.baseSymbol + "/" + activePoolMeta.quoteSymbol : "";
   const isReplayCard = !!pairLabel && (prompt === lpReplayPrompt(pairLabel, "vi") || prompt === lpReplayPrompt(pairLabel, "en"));
+  const validatedRefreshIr = refreshTarget?.ir ? validateStrategyIR(refreshTarget.ir).ir : null;
   const starter = buildStarterFallbackIR(prompt, uiLocale, activePoolMeta?.baseSymbol, activePoolMeta?.quoteSymbol);
   const local = starter.mode !== "out-of-scope" && !mismatch(terms, starter) ? starter : null;
-  let ir: StrategyIR | null = direct ?? (isReplayCard || !req.forceLlmRetry ? local : null);
+  let ir: StrategyIR | null =
+    validatedRefreshIr
+      ? { ...validatedRefreshIr, locale: uiLocale }
+      : direct ?? (isReplayCard || !req.forceLlmRetry ? local : null);
+  const bypassTextIntentCheck = Boolean(direct || validatedRefreshIr);
   if (!ir && !llm.ok) {
     fallbackNotice = { isFallback: true, tier: "generic-fallback", reason: llm.error };
     ir = local;
@@ -371,7 +397,7 @@ async function planTurn(req: AgentGenUiRequest & { signal?: AbortSignal }): Prom
     }
   }
   if (!ir) return ask();
-  if (!direct && ir.mode !== "out-of-scope") {
+  if (!bypassTextIntentCheck && ir.mode !== "out-of-scope") {
     if (plannerSource === "llm") {
       if (mismatch(terms, ir)) return ask();
       ir = groundPlannerRates(terms, ir);
@@ -596,10 +622,28 @@ async function planTurn(req: AgentGenUiRequest & { signal?: AbortSignal }): Prom
   let capitalNotionalUsd: number;
   try {
     primaryPool = await fetchEvidenceForStrategyIR({
-      ir, runner, activePoolMeta, resolvedBoardPools, activePoolAddress: effectivePoolAddr, signal,
+      ir,
+      runner,
+      activePoolMeta,
+      resolvedBoardPools,
+      activePoolAddress: effectivePoolAddr,
+      expectedPrimaryMint: refreshTarget?.mint,
+      expectedVenue: refreshTarget?.venue,
+      signal,
       replayDays: terms.days,
     });
     signal?.throwIfAborted();
+    if (
+      refreshTarget &&
+      ((refreshTarget.mint && primaryPool?.baseMint !== refreshTarget.mint) ||
+        (refreshTarget.poolAddress && primaryPool?.address !== refreshTarget.poolAddress) ||
+        (refreshTarget.venue && primaryPool?.dexId !== refreshTarget.venue))
+    ) {
+      return replyOnly(tr(
+        "Không thể xác minh lại đúng pool hoặc mint gốc của kế hoạch. Chưa cập nhật bảng — hãy chọn lại đúng pool.",
+        "Could not verify the original plan's pool or mint. Workspace unchanged — please re-select the target pool.",
+      ));
+    }
     if (ir.mode === "token-audit" && tokenAuditIssue(primaryPool, ir.capital, runner.evidence)) {
       return replyOnly(tr("Chưa đủ báo giá Jupiter và dữ liệu mint từ RPC cho ", "Missing a matching Jupiter quote or RPC mint evidence for ") +
         ir.legs.map(l => l.kind === "spot" ? l.asset : "").join("") + tr(". Chưa tạo mô phỏng mua.", ". No buy simulation created."));
@@ -607,6 +651,17 @@ async function planTurn(req: AgentGenUiRequest & { signal?: AbortSignal }): Prom
     compiled = compileStrategyIR(ir, runner.evidence, { targetLocale: displayLocale });
     if (ir.mode === "token-audit" && compiled.primary.mint !== primaryPool?.baseMint) {
       throw new MissingMarketEvidence(compiled.primary.symbol);
+    }
+    if (
+      refreshTarget &&
+      ((refreshTarget.mint && compiled.primary.mint !== refreshTarget.mint) ||
+        (refreshTarget.poolAddress && compiled.primary.poolAddress !== refreshTarget.poolAddress) ||
+        (refreshTarget.venue && compiled.primary.pool?.dexId !== refreshTarget.venue))
+    ) {
+      return replyOnly(tr(
+        "Không thể xác minh lại đúng pool hoặc mint gốc của kế hoạch. Chưa cập nhật bảng — hãy chọn lại đúng pool.",
+        "Could not verify the original plan's pool or mint. Workspace unchanged — please re-select the target pool.",
+      ));
     }
     if (!compiled.spec.mathAudit?.verified) return replyOnly(tr("Kiểm tra công thức chưa đạt. Chưa tạo bảng.",
       "Formula checks did not pass. No plan created."));
