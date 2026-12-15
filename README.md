@@ -91,7 +91,7 @@ Keep secrets out of browser variables and source control. [The environment templ
 | `LIVE_CANDLES_MAX_STREAMS_PER_IP` | Distinct pool and timeframe subscriptions per client IP. Defaults to `2` for blank, zero or invalid values. The global limit of four streams still applies. |
 | `JUPITER_API_KEY` | Optional server key for Jupiter. Public requests can be throttled, particularly when resizing orders. |
 | `SOLANA_RPC_URL` | Mainnet RPC for mint checks, portfolios, simulation and transaction status. Public RPC fallbacks have limited capacity. |
-| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_THINKING` | Optional OpenAI-compatible translator. Defaults to `https://api.deepseek.com/v1` and `deepseek-chat`; set `LLM_MODEL=deepseek-flash` in production deploy env for lower-latency DeepSeek calls. Production requires HTTPS except for HTTP on `localhost`, `127.0.0.1` or `[::1]`. |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_THINKING` | Optional OpenAI-compatible translator. Defaults to `https://api.deepseek.com/v1` and `deepseek-flash` (non-thinking mode on `deepseek.com`; set `LLM_MODEL=deepseek-flash` explicitly in production deploy env if desired). Production requires HTTPS except for HTTP on `localhost`, `127.0.0.1` or `[::1]`. |
 | `DEEPSEEK_API_KEY` | Legacy fallback sent to the configured `LLM_BASE_URL` when `LLM_API_KEY` is blank. Leave both keys blank to disable model calls. |
 | `LLM_DAILY_MAX_CALLS` | Maximum outbound attempts per process per UTC day. Defaults to `2000` for an unset, blank or invalid value. Set `0` to disable the cap. Failed attempts and retries count. After the cap, the planner can still use supported local plans. |
 | `LLM_CACHE_HIT_USD_PER_M`, `LLM_INPUT_USD_PER_M`, `LLM_OUTPUT_USD_PER_M` | Optional USD rates per million cached input, uncached input and output tokens. The chat displays an estimate only when usage and all three rates are available. |
@@ -273,7 +273,7 @@ docker build -t daneon .
 docker run --rm --env-file .env.local -e TRUST_PROXY_PLATFORM=proxy -p 127.0.0.1:3000:3000 daneon
 ```
 
-When deploying with DeepSeek translation enabled in `.env.local`, set `LLM_MODEL=deepseek-flash` (otherwise the server falls back to `deepseek-chat`).
+When deploying with DeepSeek translation enabled in `.env.local`, `LLM_MODEL=deepseek-flash` is the default and recommended DeepSeek API model ID (non-thinking mode is enforced automatically on `deepseek.com`).
 
 Once the server is ready, run `curl -fsS http://127.0.0.1:3000/api/health` in another terminal. The container checks the application process on `PORT` (default `3000`). Test market data, simulation and wallet behavior separately.
 

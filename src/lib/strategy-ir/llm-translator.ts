@@ -47,7 +47,7 @@ export function resolveLlmConfig(config?: LlmConfig) {
   const resolved: LlmConfig = config ?? {
     apiKey: process.env.LLM_API_KEY?.trim() || process.env.DEEPSEEK_API_KEY?.trim() || "",
     baseUrl,
-    model: process.env.LLM_MODEL?.trim() || "deepseek-chat",
+    model: process.env.LLM_MODEL?.trim() || "deepseek-flash",
     isThinkingDisabled: process.env.LLM_THINKING?.toLowerCase() === "disabled" || baseUrl.includes("deepseek.com"),
   };
   return { ok: true, config: resolved } as const;
