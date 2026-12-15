@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, ChartNoAxesColumn, ExternalLink, RefreshCw, X } from "lucide-react";
+import { CoinGeckoIcon } from "@/components/ui/CoinGeckoIcon";
 import { CoinIcon } from "@/components/ui/CoinIcon";
 import { formatUsdCompact } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
@@ -119,8 +120,11 @@ function PoolContext({ pool }: Pick<Evidence, "pool">) {
       ))}
       <div className="col-span-3 flex flex-wrap items-center justify-between gap-1 text-[11px] sm:col-span-1 sm:flex-col sm:items-end sm:justify-center sm:text-xs">
         <a href={pool?.source === "geckoterminal-public" ? "https://www.geckoterminal.com/solana/pools/" + pool.address : "https://www.coingecko.com/en/api"} target="_blank" rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 hover:text-zinc-100">{pool?.source === "geckoterminal-public" ? "GeckoTerminal" : "Powered by CoinGecko API"} <ExternalLink className="size-3" /></a>
-        {pool ? new Date(pool.observedAt).toLocaleTimeString([], { hour12: false }) : t("Thiếu dữ liệu mới", "No fresh data")}
+          className="inline-flex items-center gap-1.5 hover:text-zinc-100">
+          {pool?.source === "geckoterminal-public" ? "GeckoTerminal" : <><CoinGeckoIcon size={14} /><span>Powered by CoinGecko API</span></>}
+          <ExternalLink className="size-3" />
+        </a>
+        {pool ? new Date(pool.observedAt).toISOString().slice(11, 19) + " UTC" : t("Thiếu dữ liệu mới", "No fresh data")}
       </div>
     </div>
   );
@@ -214,7 +218,7 @@ function SizeResults({ limit, setLimit, dismiss, ...props }: Controls & { dismis
             : t("Chưa lấy được báo giá.", "Quotes unavailable.")}
         </div>}
         <footer className="space-y-1 text-[11px] leading-relaxed text-zinc-400 sm:text-xs">
-          <p><span className="text-zinc-200">Jupiter {current && new Date(current.startedAt).toLocaleTimeString([], { hour12: false })}</span>
+          <p><span className="text-zinc-200">Jupiter {current && new Date(current.startedAt).toISOString().slice(11, 19) + " UTC"}</span>
             {" · "}{t("Báo giá mua rồi bán toàn bộ lượng nhận dự kiến. Tuyến có thể qua pool khác.",
               "Each sale uses the full quoted buy output. Routes can use other pools. Network fees excluded.")}</p>
           <p>{t("Ngưỡng chỉ để so sánh. Điền số tiền để đối chiếu với báo giá trên phiếu, không gửi lệnh.",

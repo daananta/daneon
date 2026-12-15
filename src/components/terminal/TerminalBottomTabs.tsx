@@ -1446,8 +1446,8 @@ export function TerminalBottomTabs({
             ))}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            <div className="relative flex items-center">
+          <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5 @[640px]:flex-initial @[640px]:justify-end">
+            <div className="relative flex min-w-0 items-center">
               <Filter
                 className="pointer-events-none absolute left-2 h-3 w-3 text-zinc-500"
                 aria-hidden="true"
@@ -1458,7 +1458,7 @@ export function TerminalBottomTabs({
                 onChange={(e) => setWalletFilter(e.target.value)}
                 placeholder={compactMode ? t("Lọc ví...", "Wallet...") : t("Lọc ví...", "Filter wallet")}
                 className={`nodrag nopan h-6 rounded-[var(--radius-control)] border border-border bg-surface-1 pl-6 pr-5 font-mono text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:border-border-focus focus:outline-none ${
-                  compactMode ? "w-28 @[1040px]:w-36" : "w-36 sm:w-44"
+                  compactMode ? "w-28 @[1040px]:w-36" : "w-32 @[460px]:w-36 sm:w-44"
                 }`}
               />
               {walletFilter && (
@@ -1687,7 +1687,7 @@ export function TerminalBottomTabs({
                 activeTab === "holders"
                   ? "min-h-8 py-1 @[1040px]:hidden"
                   : activeTab === "transactions"
-                    ? "h-8 @[960px]:hidden"
+                    ? "min-h-8 flex-wrap gap-y-1 py-1 @[960px]:hidden"
                     : "h-8 @[740px]:hidden"
               }`}
             >
