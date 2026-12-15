@@ -6,7 +6,7 @@
 
 In **Demo**, click **See why** or append `?replay=exit` to the app URL. If you closed the banner, use **Exit replay** in the footer. No wallet is required. [Desktop](../public/screenshots/20-exit-replay.png) · [Phone](../public/screenshots/22-replay-mobile.png)
 
-Select **Cost only**, then **+ TVL cap**. These are three two-way Jupiter quotes for Punch at slot 480933676, captured on December 13, 2026 around 08:03:01 UTC. Both views use the very same quotes.
+The dialog opens with **+ TVL cap** active (`0/3`). Switch to **Cost only** and back to **+ TVL cap**. These are three two-way Jupiter quotes for Punch at slot 480933676, captured on December 13, 2026 around 08:03:01 UTC. Both views use the very same quotes.
 
 | Spend (USDC) | Sell back (USDC) | Round-trip cost | Share of Meteora TVL | Cost ≤ 0.60% | Also require each pool ≤ 0.05% |
 |---:|---:|---:|---:|:---:|:---:|
@@ -34,7 +34,7 @@ Switch to **Quote refresh**. This replay is from **December 12**, a different se
 
 ### December 12 evidence · pool identity
 
-Stay in **Demo**. In **Assistant → Trending pools**, choose [Punch/SOL on PumpSwap](https://www.geckoterminal.com/solana/pools/A6KHMiFzn9AM7VKBtVP4fZNY9bCo2jP63R9dphaW1vrq) or search the pool address if it has left the list. Verify the mint. Pools with similar symbols can be unrelated.
+Stay in **Demo**. In **Assistant → Trending pools** (in a new Assistant chat), choose [Punch/SOL on PumpSwap](https://www.geckoterminal.com/solana/pools/A6KHMiFzn9AM7VKBtVP4fZNY9bCo2jP63R9dphaW1vrq) or search the pool address if it has left the list. Verify the mint. Pools with similar symbols can be unrelated.
 
 - Pool `A6KHMiFzn9AM7VKBtVP4fZNY9bCo2jP63R9dphaW1vrq`
 - Base mint `NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump`

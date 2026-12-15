@@ -38,6 +38,7 @@ import type {
   FallbackNotice,
   LlmUsageTelemetry,
   PinnedElementContext,
+  RefreshPlanTarget,
 } from "@/lib/genui/types";
 import type {
   PreTradeCheckItem,
@@ -343,7 +344,11 @@ export interface RightAiChatPaneProps {
   prefillPrompt?: { id: number; text: string } | null;
   clearRequestSeq?: number;
   onTurnsCountChange?: (count: number) => void;
-  onPlanApplied: (result: WhiteboardPlanResponse, prompt: string) => void;
+  onPlanApplied: (
+    result: WhiteboardPlanResponse,
+    prompt: string,
+    refreshTarget?: RefreshPlanTarget | null
+  ) => void;
   onRunSlashCommand?: (cmd: ParsedSlashCommand) => string | boolean | void;
   onRunningChange?: (running: boolean) => void;
 }
@@ -589,6 +594,10 @@ export function RightAiChatPane({
   useEffect(() => {
     const feed = feedRef.current;
     if (!visible || !feed) return;
+    if (turns.length === 0 && activeTraceSteps.length === 0) {
+      feed.scrollTop = 0;
+      return;
+    }
     // scrollIntoView can also pan the workspace while the mobile drawer slides away.
     feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
   }, [turns, activeTraceSteps, visible]);
@@ -1316,7 +1325,13 @@ export function RightAiChatPane({
         }
       }
 
-      if (result.action !== "reply") onPlanAppliedRef.current(result, prompt);
+      if (result.action !== "reply") {
+        if (refreshTarget) {
+          onPlanAppliedRef.current(result, prompt, refreshTarget);
+        } else {
+          onPlanAppliedRef.current(result, prompt);
+        }
+      }
       setActiveTraceSteps([]);
 
       turnSeqRef.current += 1;
@@ -1538,17 +1553,17 @@ export function RightAiChatPane({
       {/* Conversation Feed */}
       <div
         ref={feedRef}
-        className={`daneon-scroll min-h-0 flex-1 overflow-y-auto px-4 py-3 ${
+        className={`daneon-scroll min-h-0 flex-1 overflow-y-auto px-3.5 py-2.5 ${
           turns.length === 0 && !submitting ? "flex flex-col" : "space-y-4"
         }`}
       >
         {turns.length === 0 && !submitting ? (
-          <div className="flex w-full flex-col items-start gap-3 pt-1 pb-3">
+          <div className="flex w-full flex-col items-start gap-2 pt-0.5 pb-1.5">
             {visible && <PoolDiscovery activeAddress={activePoolAddress} onSelect={onExplorePool} />}
-            <h2 data-testid="ai-empty-heading" className="pt-1 text-sm font-semibold text-zinc-100">
+            <h2 data-testid="ai-empty-heading" className="pt-0.5 text-[13px] font-semibold text-zinc-100">
               {t("Thử phân tích", "Try an analysis")}
             </h2>
-            <div className="flex w-full flex-col items-start gap-1.5">
+            <div className="flex w-full flex-col items-start gap-1">
               {starterCards.map((card) => (
                 <button
                   key={card.id}
@@ -1556,7 +1571,7 @@ export function RightAiChatPane({
                   data-testid={`ai-starter-${card.id}`}
                   onClick={() => void submitPrompt(card.prompt)}
                   title={card.prompt}
-                  className="group flex min-h-10 w-full items-center gap-2.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-3 py-2.5 text-left text-[12px] leading-snug text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-2"
+                  className="group flex min-h-9 w-full items-center gap-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2 text-left text-[12px] leading-snug text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-2"
                 >
                   <card.icon className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
                   <span className="min-w-0 flex-1 break-words">{card.title}</span>

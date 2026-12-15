@@ -20,7 +20,7 @@ Both examples use dated observations from December 2026. The replay cannot set t
 
 ### Check today's market
 
-Choose **View current order** to return to your own ticket. Pick a pool in **Assistant → Trending pools** or search by pool address. Open **Order** on a phone. Try **200 USDC → Exit intelligence**, set **Cost limit** to **0.60%** and enter **0.05** in **Max share per sell pool (%)**. Expand a row to see its actual venues and the limits on the evidence. The example caps are yours to adjust. **Use size** fills the ticket and checks the new quote without placing an order.
+Choose **View current order** to return to your own ticket. Pick a pool in **Assistant → Trending pools** (in a new Assistant chat) or search by pool address. Open **Order** on a phone. Try **200 USDC → Exit intelligence**, set **Cost limit** to **0.60%** and enter **0.05** in **Max share per sell pool (%)**. Expand a row to see its actual venues and the limits on the evidence. The example caps are yours to adjust. **Use size** fills the ticket and checks the new quote without placing an order.
 
 ![Live session captured on December 13. The PumpSwap chart is open but CoinGecko shows a volume alert on the Jupiter exit route.](public/screenshots/21-route-alert.png)
 
@@ -91,7 +91,7 @@ Keep secrets out of browser variables and source control. [The environment templ
 | `LIVE_CANDLES_MAX_STREAMS_PER_IP` | Distinct pool and timeframe subscriptions per client IP. Defaults to `2` for blank, zero or invalid values. The global limit of four streams still applies. |
 | `JUPITER_API_KEY` | Optional server key for Jupiter. Public requests can be throttled, particularly when resizing orders. |
 | `SOLANA_RPC_URL` | Mainnet RPC for mint checks, portfolios, simulation and transaction status. Public RPC fallbacks have limited capacity. |
-| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_THINKING` | Optional OpenAI-compatible translator. Defaults to `https://api.deepseek.com/v1` and `deepseek-chat`. Production requires HTTPS except for HTTP on `localhost`, `127.0.0.1` or `[::1]`. |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_THINKING` | Optional OpenAI-compatible translator. Defaults to `https://api.deepseek.com/v1` and `deepseek-chat`; set `LLM_MODEL=deepseek-flash` in production deploy env for lower-latency DeepSeek calls. Production requires HTTPS except for HTTP on `localhost`, `127.0.0.1` or `[::1]`. |
 | `DEEPSEEK_API_KEY` | Legacy fallback sent to the configured `LLM_BASE_URL` when `LLM_API_KEY` is blank. Leave both keys blank to disable model calls. |
 | `LLM_DAILY_MAX_CALLS` | Maximum outbound attempts per process per UTC day. Defaults to `2000` for an unset, blank or invalid value. Set `0` to disable the cap. Failed attempts and retries count. After the cap, the planner can still use supported local plans. |
 | `LLM_CACHE_HIT_USD_PER_M`, `LLM_INPUT_USD_PER_M`, `LLM_OUTPUT_USD_PER_M` | Optional USD rates per million cached input, uncached input and output tokens. The chat displays an estimate only when usage and all three rates are available. |
@@ -163,7 +163,7 @@ The [wallet snapshot](src/lib/solana-wallet-rpc.ts) requires SOL, SPL and Token-
 
 ## Would holding the tokens have been better?
 
-Select **Assistant → LP backtest** on the same Punch/SOL pool. In a separate 90-day replay, a hypothetical $5,000 concentrated position in a ±15% band ended at **$2,916.26**. Holding the starting tokens ended at **$19,119.49**. The LP finished entirely in SOL and its peak-to-trough loss at daily closes reached **60.6%**.
+Select **Assistant → LP backtest** (in a new Assistant chat) on the same Punch/SOL pool. In a separate 90-day replay, a hypothetical $5,000 concentrated position in a ±15% band ended at **$2,916.26**. Holding the starting tokens ended at **$19,119.49**. The LP finished entirely in SOL and its peak-to-trough loss at daily closes reached **60.6%**.
 
 ![Punch/SOL replay with 17 of 91 closes in range, LP drawdown, HODL comparison and final inventory](public/screenshots/11-punch-replay.png)
 
@@ -171,7 +171,7 @@ CoinGecko Pro supplied 91 daily candles opening September 12 through December 11
 
 Ask for one period of **1 to 90 whole days**. Seven days need eight daily closes. On a young pool the replay can use 43 four-hour closes for the same seven days. This fallback covers at most 15 days (90 × 4 hours). Longer requests require daily history. The first close sets the starting inventory and the band. A shorter history leaves the requested return unavailable. Without a stated period, check the measured span shown on the chart. **What-if scenario** uses a separate spot snapshot.
 
-Expand **Price source & assumptions** to check the pool, mints and UTC dates. For Punch/SOL, the replay divides USD per Punch by SOL per Punch at each close. It compares that result with a third series, direct USD per SOL, from the same pool and provider. This adds one OHLCV read to a successful uncached replay. A relative difference above one part per million, missing observations or inconsistent sources block the historical result. This check can miss an error shared by both USD series. Rerun older saved replays that lack the required evidence. [Review the replay tests](src/lib/__tests__/lp-replay.test.ts).
+Expand **Price source & assumptions** to check the pool, mints and UTC dates. For Punch/SOL, the replay divides USD per Punch by SOL per Punch at each close. It compares that result with a third series, direct USD per SOL, from the same pool and provider. This adds one OHLCV read to a successful uncached replay. A relative difference above 0.5% (`5e-3`), missing observations or inconsistent sources block the historical result. This check can miss an error shared by both USD series. Rerun older saved replays that lack the required evidence. [Review the replay tests](src/lib/__tests__/lp-replay.test.ts).
 
 ## What we built since December 1
 
@@ -191,7 +191,7 @@ The [stress scan](src/lib/strategy-ir/breaking-points.ts) starts at 0%, checks b
 
 [RPC holder coverage](src/lib/market-risk/mint-rpc.ts) is independent of mint verification. The default public providers skip [getTokenLargestAccounts](https://solana.com/developers/docs/rpc/http/gettokenlargestaccounts). Set `SOLANA_RPC_URL` to a provider that supports indexed reads for SPL account concentration. Token accounts can include protocol vaults. The Security panel labels the source of the displayed Top 10. The Top Holders tab can use [CoinGecko Pro](https://docs.coingecko.com/reference/top-token-holders-token-address) and labels RPC rows separately. A missing list stays unknown.
 
-The [BisonFi WSOL/USDC estimate](src/lib/market-risk/bison-reserves.ts) covers only `8FnX3xo2yYw3EUE6w3nQA4GfXGS9wpK6oj3veJpbFzLo`. It relies on unpublished vault and mint offsets `120..248` (end exclusive). A layout change can invalidate the estimate. Opening **Exit intelligence** on a matching route can request a reserve estimate using the exact market and both token vaults in one RPC snapshot. DaNeon checks the program, market layout, vault owners and mints. The estimate uses [CoinGecko Pro USD prices by mint](https://docs.coingecko.com/reference/simple-token-price) for both balances, including USDC. The process shares results for up to 30 seconds and caches an unavailable estimate for 30 seconds before retrying. The credit reserve still applies. The comparison excludes estimates by default. To include one, enter a TVL cap and enable **Use BisonFi estimate**. The setting lasts until the comparison closes. Missing, stale or mismatched evidence cannot satisfy the cap. Inventory does not establish executable depth, volume or trade quality.
+The [BisonFi WSOL/USDC estimate](src/lib/market-risk/bison-reserves.ts) covers only `8FnX3xo2yYw3EUE6w3nQA4GfXGS9wpK6oj3veJpbFzLo`. It relies on unpublished vault and mint offsets `120..248` (end exclusive). A layout change can invalidate the estimate. Opening **Exit intelligence** on a matching route can request a reserve estimate using the exact market and both token vaults in one RPC snapshot. DaNeon checks the program, market layout, vault owners and mints. The estimate uses [CoinGecko Pro USD prices by mint](https://docs.coingecko.com/reference/simple-token-price) for both balances, including USDC. The process shares results for up to 30 seconds and caches an unavailable estimate for 5 seconds before retrying. The credit reserve still applies. The comparison excludes estimates by default. To include one, enter a TVL cap and enable **Use BisonFi estimate**. The setting lasts until the comparison closes. Missing, stale or mismatched evidence cannot satisfy the cap. Inventory does not establish executable depth, volume or trade quality.
 
 For supported SOL or jitoSOL collateral against USDC, the [Kamino comparison](src/lib/market-risk/kamino-reference.ts) reads Main Market max LTV and borrow APY. Solana RPC independently checks the reserve owners, market, mints and liquidation threshold. If the threshold differs, a second calculation changes just that threshold and holds modeled APR fixed. Jito backing uses pool lamports divided by token supply before fees. Neither figure is a wallet-specific oracle or execution quote. Opening the panel requests market evidence on demand. Changing the loss limit uses local calculations.
 
@@ -272,6 +272,8 @@ For a VPS behind Nginx, Caddy or Traefik, bind the origin to loopback and overwr
 docker build -t daneon .
 docker run --rm --env-file .env.local -e TRUST_PROXY_PLATFORM=proxy -p 127.0.0.1:3000:3000 daneon
 ```
+
+When deploying with DeepSeek translation enabled in `.env.local`, set `LLM_MODEL=deepseek-flash` (otherwise the server falls back to `deepseek-chat`).
 
 Once the server is ready, run `curl -fsS http://127.0.0.1:3000/api/health` in another terminal. The container checks the application process on `PORT` (default `3000`). Test market data, simulation and wallet behavior separately.
 

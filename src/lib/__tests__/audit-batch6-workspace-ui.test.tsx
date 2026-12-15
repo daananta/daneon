@@ -115,6 +115,9 @@ async function mountWorkbench(nodes: WhiteboardNodeItem[], edges: Array<{ id: st
   client.setQueryData(["solana-pools", "top-solana"], { pools: [solPool] });
   render(<DaNeonWorkbench />, { wrapper: Providers });
   await act(async () => {});
+  if (screen.getByTestId("right-ai-sidebar").getAttribute("data-state") === "closed") {
+    fireEvent.click(screen.getByTestId("toggle-ai-sidebar"));
+  }
   const sidebar = within(screen.getByTestId("right-ai-sidebar"));
   return (prompt: string) => {
     fireEvent.change(sidebar.getByLabelText("Enter prompt or command"), { target: { value: prompt } });

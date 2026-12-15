@@ -36,23 +36,25 @@ function LoanTerms({ loan, now: clock, matched, apply }: {
     [differs, loan, threshold]);
   const over = live && loan.ltv > live.maxLtvPct;
   return (
-    <div className="space-y-1 rounded-lg border border-border px-3 py-2.5 text-[11px] text-zinc-400">
-      <div className="font-medium text-zinc-200">{loan.label}</div>
+    <div className="space-y-1 rounded-lg border border-border px-2.5 py-2 text-[11px] text-zinc-400">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="font-medium text-zinc-200">{loan.label}</div>
+        {live && rpc && !loan.applied && collateral && <button type="button" data-testid="use-live-reserve"
+          onClick={() => apply({ leg: loan.id, collateral, thresholdPct: rpc.thresholdPct,
+            borrowApyPct: live.borrowApyPct, observedAt: live.observedAt, slot: rpc.slot })}
+          className="rounded border border-accent/40 bg-accent/10 px-2.5 py-1 text-[11px] font-medium text-accent transition hover:bg-accent/20">
+          {t("Thử thông số Kamino", "Use live parameters")}
+        </button>}
+      </div>
       <div>{loan.applied ? t("Kịch bản thử", "Preview") : t("Mô hình", "Model")} · LTV {loan.ltv ?? "—"}% · {t("Ngưỡng thanh lý", "Liq. threshold")} {loan.threshold ?? "—"}% · APR {loan.apr == null ? "—" : +loan.apr.toFixed(4)}%</div>
       {live && rpc ? <>
         <div>Kamino Main Market · {ageLabel(live.observedAt, now)} · Max LTV {+live.maxLtvPct.toFixed(3)}% · USDC APY {live.borrowApyPct.toFixed(2)}%</div>
         <div>Solana RPC · {t("Ngưỡng thanh lý", "Liq. threshold")} {threshold}% · Slot {rpc.slot}</div>
-        {comparison && <div className="rounded bg-surface-2 p-2 text-zinc-200" data-testid="reserve-scenario">
+        {comparison && <div className="rounded bg-surface-2 px-2 py-1.5 text-zinc-200" data-testid="reserve-scenario">
           {t("Nếu chỉ đổi ngưỡng thanh lý", "Changing only the liquidation threshold")} · {threshold}%
           <p className="font-mono text-amber-200">{usd(comparison.price)} · {pct(comparison.shock)}</p>
           <p className="text-zinc-400">HF × {threshold}/{loan.threshold} ≤ 1 · {t("Giữ nguyên APR và kỳ hạn mô hình", "Model APR and horizon held fixed")}</p>
         </div>}
-        {!loan.applied && collateral && <button type="button" data-testid="use-live-reserve"
-          onClick={() => apply({ leg: loan.id, collateral, thresholdPct: rpc.thresholdPct,
-            borrowApyPct: live.borrowApyPct, observedAt: live.observedAt, slot: rpc.slot })}
-          className="rounded border border-accent/40 bg-accent/10 px-3 py-2 font-medium text-accent">
-          {t("Thử thông số Kamino", "Use live parameters")}
-        </button>}
         {rpc.stake && <div>Jito · 1 jitoSOL ≈ {rpc.stake.solPerToken} SOL · Epoch {rpc.stake.epoch}
           <div>{t("Tỷ lệ tài sản của stake pool trước phí. Không phải báo giá bán.",
             "Pool backing per token before fees. Not a sell quote.")}</div></div>}
@@ -106,23 +108,23 @@ export function BreakingPointPanel({ spec, evaluated, market, pool, now: clock }
     {t("Không tính được kịch bản Kamino. Trở lại mô hình", "Kamino scenario unavailable. Return to model")}</button>;
   if (!scan) return <p className="p-4 text-amber-300">{t("Không đủ giá hoặc công thức để xác định ngưỡng.", "Missing anchor or unsupported stress formulas.")}</p>;
   return (
-    <div ref={panel} data-testid="breakdown-panel" className="space-y-3 p-4">
-      {selected && <div role="status" className="rounded-lg border border-accent/30 bg-accent/5 px-3 py-2">
+    <div ref={panel} data-testid="breakdown-panel" className="space-y-2 p-3">
+      {selected && <div role="status" className="rounded-lg border border-accent/30 bg-accent/5 px-2.5 py-2">
         {preview ? <>
           <b>{t("Đang thử Kamino", "Kamino preview")} · {preview.collateral} · Slot {preview.slot}</b>
           <p className="mt-1 text-[11px] text-zinc-300">{t("Ngưỡng", "Threshold")} {preview.thresholdPct}% · APY {preview.borrowApyPct.toFixed(3)}% · {t(
             "Giữ APY cố định, quy đổi sang lãi đơn tương đương theo kỳ hạn. Chỉ áp dụng trong bảng này.",
             "Constant APY converted to equivalent simple interest over this horizon. Applies only to this panel.")}</p>
         </> : <p>{t("Dữ liệu Kamino đã cũ. Đã trở về mô hình.", "Kamino data expired. Showing the model again.")}</p>}
-        <button type="button" data-testid="reset-reserve" className="mt-1 py-1 text-accent" onClick={() => setSelected(undefined)}>
+        <button type="button" data-testid="reset-reserve" className="mt-1 py-0.5 text-accent" onClick={() => setSelected(undefined)}>
           {preview ? t("Về mô hình ban đầu", "Return to model") : t("Đóng", "Dismiss")}</button>
       </div>}
       <form onSubmit={e => { e.preventDefault(); if (valid) setLoss(entered); }} className="flex flex-wrap items-end justify-between gap-2">
-        <label className="flex flex-col gap-1 text-zinc-400">{t("Trần lỗ thử nghiệm", "Test loss limit")} · USD
+        <label className="flex flex-col gap-0.5 text-zinc-400">{t("Trần lỗ thử nghiệm", "Test loss limit")} · USD
           <span className="flex items-center gap-1.5">
             <input data-testid="loss-limit" inputMode="decimal" maxLength={18} aria-invalid={!valid} value={draft}
-              onChange={e => setDraft(e.target.value)} className="w-28 rounded border border-border bg-surface-0 px-2 py-1 font-mono text-base text-white aria-invalid:border-amber-400" />
-            <button type="submit" disabled={!valid || entered === loss} className="rounded border border-accent/40 bg-accent/10 px-3 py-2 text-accent disabled:opacity-50">{t("Thử", "Test")}</button>
+              onChange={e => setDraft(e.target.value)} className="w-36 rounded border border-border bg-surface-0 px-2 py-1 font-mono text-sm tabular-nums text-white aria-invalid:border-amber-400" />
+            <button type="submit" disabled={!valid || entered === loss} className="rounded border border-accent/40 bg-accent/10 px-3 py-1 text-xs font-medium text-accent disabled:opacity-50">{t("Thử", "Test")}</button>
           </span>
         </label>
         <div className="text-zinc-400">{scan.balanced && t("Cân bằng · ", "Balanced · ")}
@@ -130,23 +132,21 @@ export function BreakingPointPanel({ spec, evaluated, market, pool, now: clock }
         </div>
       </form>
       {!valid && <p className="text-amber-300">{t("Nhập số USD dương.", "Enter a positive USD amount.")}</p>}
-      <p className="text-[11px] text-zinc-400">
+      <p className="text-[11px] leading-snug text-zinc-400">
         {limit.assumed && loss === limit.usd && t("Mặc định 10% vốn lúc mở. ", "Defaults to 10% of opening capital. ")}
         {t("Chỉ thử trên phân bổ hiện tại. Không đổi chiến lược.", "Tests the current allocation. Your plan stays unchanged.")}
       </p>
-      <div className="space-y-1.5 rounded-lg bg-surface-2 px-3 py-2.5 text-[11px] text-zinc-400">
+      <div className="space-y-1 rounded-lg bg-surface-2 px-2.5 py-2 text-[11px] text-zinc-400">
         <div className="flex flex-wrap items-baseline justify-between gap-1">
           <b className="text-zinc-200">{t("Giá pool", "Pool spot")} · {spot ? usd(spot) : "—"}</b>
           {spot && data && <span>{sourceLabel(data.pool.source)} · {ageLabel(data.pool.observedAt, now)}</span>}
         </div>
-        {hist ? <>
+        {hist ? (
           <div className="flex flex-wrap justify-between gap-1">
             <span>{sourceLabel(hist.source)} · {hist.bars.length}/90 {t("ngày", "days")} · {ageLabel(hist.observedAt, now)}</span>
             <span className="text-zinc-200">σ {t("năm", "annual")} {hist.sigma == null ? "—" : hist.sigma.toFixed(2) + "%"}</span>
           </div>
-          <p>{t("Đếm ngày có đáy ≤ mốc giảm hoặc đỉnh ≥ mốc tăng. Đây là so sánh giá, không phải lịch sử thanh lý.",
-            "Counts daily lows ≤ downside levels or highs ≥ upside levels. These are price touches, not liquidations.")}</p>
-        </> : <p>{enabled && query.isFetching ? t("Đang đọc nến ngày…", "Reading daily candles…") :
+        ) : <p>{enabled && query.isFetching ? t("Đang đọc nến ngày…", "Reading daily candles…") :
           t("Chưa có nến ngày mới khớp pool và cặp mint. Không tính số lần chạm.", "Fresh daily candles unavailable for this pool and mint pair. Touch counts omitted.")}</p>}
         {enabled && (!hist || !spot) && !query.isFetching &&
           <button type="button" className="text-accent" onClick={() => void query.refetch()}>{t("Tải lại dữ liệu", "Refresh market data")}</button>}
@@ -155,10 +155,12 @@ export function BreakingPointPanel({ spec, evaluated, market, pool, now: clock }
         {scan.points.map((point, i) => {
           const hits = hist && point.shock !== 0 ? touchCount(hist.bars, point.price, point.shock < 0 ? "down" : "up") : null;
           return (
-            <div data-testid={"boundary-" + point.kind} key={i} className="flex flex-wrap items-start justify-between gap-x-2 px-3 py-2.5">
+            <div data-testid={"boundary-" + point.kind} key={i} className="flex flex-wrap items-start justify-between gap-x-2 px-2.5 py-1.5">
               <div className="min-w-0">
-                <div className="font-medium">{label(point.kind)}</div>
-                {point.label && <div className="break-words text-[11px] text-zinc-400">{point.label}</div>}
+                <div className="flex flex-wrap items-baseline gap-x-1.5 font-medium">
+                  <span>{label(point.kind)}</span>
+                  {point.label && <span className="break-words text-[11px] font-normal text-zinc-400">· {point.label}</span>}
+                </div>
                 <div className="text-[11px] text-zinc-400">PnL {usd(point.pnl)}{hits != null && hist && <> · {hits}/{hist.bars.length} {t("ngày chạm", "days touched")}</>}</div>
               </div>
               <div className="ml-auto text-right font-mono">
@@ -169,7 +171,7 @@ export function BreakingPointPanel({ spec, evaluated, market, pool, now: clock }
               </div>
             </div>);
         })}
-        {scan.missing.map((r, i) => <p key={i} className="px-3 py-2 text-zinc-400">{label(r.kind)} {r.label} · {t("Chưa chạm trong khoảng thử", "No breach sampled")}</p>)}
+        {scan.missing.map((r, i) => <p key={i} className="px-2.5 py-1.5 text-zinc-400">{label(r.kind)} {r.label} · {t("Chưa chạm trong khoảng thử", "No breach sampled")}</p>)}
       </div>
       {scan.terms.map(loan => <LoanTerms key={loan.id} loan={loan} now={now} apply={next => {
         setSelected(next);
@@ -179,6 +181,8 @@ export function BreakingPointPanel({ spec, evaluated, market, pool, now: clock }
       <details className="text-[11px] text-zinc-400">
         <summary className="cursor-pointer text-xs font-medium text-accent">{t("Công thức và giới hạn", "Methods and limits")}</summary>
         <div className="mt-2 space-y-2">
+          {hist && <p>{t("Đếm ngày có đáy ≤ mốc giảm hoặc đỉnh ≥ mốc tăng. Đây là so sánh giá, không phải lịch sử thanh lý.",
+            "Counts daily lows ≤ downside levels or highs ≥ upside levels. These are price touches, not liquidations.")}</p>}
           <p>{t("Từ 0%, thử hai chiều −95% đến +100%, mỗi bước 1 điểm %, chia đôi 18 lần quanh lần chạm đầu mỗi chiều. Có thể bỏ sót biến động giữa hai mẫu. Giá mốc = giá khóa hoặc giá cập nhật × (1 + sốc/100).",
             "Scan from 0% to −95% and +100% in 1 pp steps. Bisect each first observed crossing 18 times. Brief breaches can be missed. Level = anchor × (1 + shock/100).")}</p>
           <p>{t("So sánh PnL cuối kỳ với −trần lỗ. Mô hình đặt phí LP về 0 cho cả kỳ khi chạm hoặc vượt biên. Không mô phỏng đường đi giá, trượt giá và phí mạng.",

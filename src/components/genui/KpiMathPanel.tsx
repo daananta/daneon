@@ -37,6 +37,51 @@ type Props = StrategyContext & {
   now: number;
 };
 const compact = (value: number) => value.toLocaleString("en-US", { maximumSignificantDigits: 10 });
+const CALC_TOKEN_LABELS: Record<string, string> = {
+  usd: "USD",
+  pct: "%",
+  apr: "APR",
+  apy: "APY",
+  ltv: "LTV",
+  hf: "health factor",
+  lp: "LP",
+  pnl: "PnL",
+  sol: "SOL",
+  usdc: "USDC",
+  bal: "balanced",
+  val: "value",
+  cap: "capital",
+  col: "collateral",
+  qty: "quantity",
+  liq: "liquidation",
+  sr: "shock ratio",
+  il: "impermanent loss",
+  roi: "ROI",
+  est: "est.",
+  kamino: "Kamino",
+  jito: "Jito",
+  orca: "Orca",
+  raydium: "Raydium",
+  meteora: "Meteora",
+  jupiter: "Jupiter",
+};
+function humanizeCalcKey(key: string): string {
+  const parts = key
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/([a-zA-Z])(\d)/g, "$1 $2")
+    .replace(/_/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!parts.length) return key;
+  return parts
+    .map((part, idx) => {
+      const mapped = CALC_TOKEN_LABELS[part.toLowerCase()];
+      if (mapped) return idx === 0 ? mapped[0].toUpperCase() + mapped.slice(1) : mapped;
+      return idx === 0 ? part[0].toUpperCase() + part.slice(1) : part.toLowerCase();
+    })
+    .join(" ");
+}
 const quote = z.object({
   fetchedAt: z.string(), quote: z.object({ source: z.literal("jupiter-live"), outputMint: z.string(),
     slippageBps: z.number().int().nonnegative(), contextSlot: z.number().int().positive().nullable() }),
@@ -135,11 +180,13 @@ export function KpiMathPanel(props: Props) {
         <dl className="divide-y divide-border">
           {trace.operands.map(row => <div key={row.key} className="flex flex-wrap items-center justify-between gap-x-2 py-1.5">
             <dt className="min-w-0 break-words">
-              <div>{row.label || row.key}</div>
-              <div className="text-[10.5px] text-zinc-400">{row.label && row.key + " · "}
-                {row.changed == null ? t("Ngữ cảnh mô hình", "Model context") : row.changed ? t("Đã chỉnh", "Edited") : t("Giá trị ban đầu", "Initial setting")}</div>
+              <div>{row.label || humanizeCalcKey(row.key)}</div>
+              <div className="text-[10.5px] text-zinc-400">
+                <span className="font-mono text-zinc-500">{row.key}</span>{" · "}
+                {row.changed == null ? t("Ngữ cảnh mô hình", "Model context") : row.changed ? t("Đã chỉnh", "Edited") : t("Giá trị ban đầu", "Initial setting")}
+              </div>
             </dt>
-            <dd className="font-mono text-zinc-100" title={String(row.value)}>{compact(row.value)} {row.unit}</dd>
+            <dd className="font-mono tabular-nums text-zinc-100" title={String(row.value)}>{compact(row.value)} {row.unit}</dd>
           </div>)}
         </dl>
       </section>}
@@ -149,10 +196,18 @@ export function KpiMathPanel(props: Props) {
       </p>
       {trace.calculations.length > 0 && <details className="rounded-lg border border-border px-3 py-2">
         <summary className="cursor-pointer font-medium text-accent">{t("Từng bước tính", "Calculation steps")} · {trace.calculations.length}</summary>
-        <div className="mt-2 divide-y divide-border break-words font-mono text-[11px]">
+        <div className="mt-2 divide-y divide-border break-words text-[11px]">
           {trace.calculations.map(row => <div key={row.key} className="py-2">
-            <p className="text-zinc-100">{row.key} = {row.value}</p>
-            <p className="text-zinc-400">{row.formula}</p>
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+              <span className="min-w-0">
+                <span className="font-sans font-medium text-zinc-100">{humanizeCalcKey(row.key)}</span>
+                <span className="ml-1.5 font-mono text-[10.5px] text-zinc-500">{row.key}</span>
+              </span>
+              <span className="font-mono font-medium tabular-nums text-zinc-100" title={String(row.value)}>
+                = {compact(row.value)}
+              </span>
+            </div>
+            <p className="mt-0.5 font-mono text-zinc-400">{row.formula}</p>
           </div>)}
         </div>
       </details>}

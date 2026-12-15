@@ -4997,15 +4997,15 @@ export function ExecutionPipelineRunner({
                           className={`h-2.5 w-[2px] transition-colors ${outConnectorClass}`}
                         />
                       </div>
-                      <div className="py-1">
+                      <div className="min-w-0 flex-1 py-1">
                         <span
-                          className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium tabular-nums transition-colors ${handoffPillClass}`}
+                          className={`inline-flex max-w-full min-h-7 items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] leading-snug font-medium tabular-nums break-words transition-colors ${handoffPillClass}`}
                         >
                           <ArrowRight
                             className="h-3 w-3 shrink-0 opacity-75"
                             aria-hidden="true"
                           />
-                          <span>{edgeHandoffLabel}</span>
+                          <span className="min-w-0 break-words">{edgeHandoffLabel}</span>
                         </span>
                       </div>
                     </>

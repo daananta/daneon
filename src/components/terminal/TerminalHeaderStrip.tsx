@@ -177,7 +177,8 @@ export function TerminalHeaderStrip({
           </UiTooltip>
 
           <span className="hidden @[560px]:inline-flex rounded-[var(--radius-control)] bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] leading-none text-zinc-400">
-            {shortenDex(dexName)} · {feePctLabel}
+            {shortenDex(dexName)}
+            {feeTierBps != null && Number.isFinite(feeTierBps) ? ` · ${feePctLabel}` : ""}
           </span>
         </div>
 

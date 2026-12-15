@@ -133,10 +133,11 @@ function Requote({ r }: { r: PunchReplay }) {
           `A ${MARKET.changePct}% drop triggers a DaNeon alert. Recheck the exit before buying.`)}</p>
       </div>
       <div className={styles.bars}>
-        {[{ name: t("TB 5h trước", "Prior 5h avg"), value: r.baseline },
-          { name: t("1h qua", "Last hour"), value: r.hourly }].map(({ name, value }) =>
+        {[{ name: t("TB 5h trước", "Prior 5h avg"), value: r.baseline, warn: false },
+          { name: t("1h qua", "Last hour"), value: r.hourly, warn: true }].map(({ name, value, warn }) =>
           <div key={name}><span>{name} <b>{money(value)}</b></span>
-            <i aria-hidden style={{ width: (value / r.baseline * 100) + "%" }} /></div>)}
+            <i aria-hidden data-tone={warn ? "warn" : undefined}
+              style={{ width: (r.baseline > 0 ? Math.min(100, Math.max(0, (value / r.baseline) * 100)) : 0) + "%" }} /></div>)}
       </div>
     </div>
     <div className={styles.control}>
@@ -182,7 +183,10 @@ function PoolLimit({ r }: { r: PoolReplay }) {
   const first = r.rows[0];
   const size = formatQuoteAtoms(first.spent, 6);
   const cap = percent(r.capBps);
-  const share = Number(first.share).toFixed(4) + "%";
+  const sharePct = Number(first.share);
+  const share = sharePct.toFixed(4) + "%";
+  const capPct = r.capBps / 100;
+  const capBarPct = sharePct > 0 ? Math.min(100, Math.max(0, (capPct / sharePct) * 100)) : 0;
   return <>
     <div className={styles.market}>
       <div>
@@ -193,9 +197,10 @@ function PoolLimit({ r }: { r: PoolReplay }) {
           `${size} USDC is ${share} of this pool. The example caps each sell pool at ${cap}.`)}</p>
       </div>
       <div className={styles.bars}>
-        <div><span>{t("Tỷ lệ lệnh", "Order share")} <b>{share}</b></span><i aria-hidden style={{ width: "100%" }} /></div>
+        <div><span>{t("Tỷ lệ lệnh", "Order share")} <b>{share}</b></span>
+          <i aria-hidden data-tone="warn" style={{ width: "100%" }} /></div>
         <div><span>{t("Trần TVL", "TVL cap")} <b>{cap}</b></span>
-          <i aria-hidden style={{ width: (r.capBps / Number(first.share)) + "%" }} /></div>
+          <i aria-hidden style={{ width: capBarPct + "%" }} /></div>
       </div>
     </div>
     <div className={styles.control}>

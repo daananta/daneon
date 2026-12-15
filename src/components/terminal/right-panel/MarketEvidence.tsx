@@ -49,8 +49,11 @@ export function MarketEvidence({ market, report, compact }: Props) {
     : lead?.kind === "maker" ? report.tape?.source : (routed?.pool ?? report.pool)?.source;
   const partial = report.incomplete || report.sizes.some(s => s.partial);
   const Icon = lead ? TriangleAlert : Activity;
+  const chartPoolScope = market.dex
+    ? `${t("Pool đang xem", "Chart pool")} · ${market.dex}`
+    : t("Pool đang xem", "Chart pool");
   const scope = exit ? t("Tuyến bán", "Exit route") : lead?.kind === "top10" ? t("Token", "Token") : report.common.length
-    ? market.dex ?? t("Pool đã chọn", "Selected pool") : size?.exitSignal ? t("Tuyến bán", "Exit route") : t("Tuyến mua", "Buy route");
+    ? chartPoolScope : size?.exitSignal ? t("Tuyến bán", "Exit route") : t("Tuyến mua", "Buy route");
   const headline = lead ? message(lead, t) : null;
   const title = lead ? scope + " · " + headline
     : report.loading ? t("Đang kiểm tra thị trường…", "Checking markets…")
@@ -85,7 +88,7 @@ export function MarketEvidence({ market, report, compact }: Props) {
         <ChevronDown className={`size-4 shrink-0 text-zinc-400 ${open ? "rotate-180" : ""}`} aria-hidden />
       </button>
       {open && <div className={`space-y-3 border-t border-white/10 text-zinc-400 ${compact ? "p-2" : "p-3 sm:p-4"}`}>
-        <Observations report={report} compact={compact} lead={lead} />
+        <Observations report={report} compact={compact} lead={lead} chartPoolScope={chartPoolScope} />
         {compact && report.sizes[0] && <RouteEvidence size={report.sizes[0]} now={report.now} />}
         {report.pool && <MarketHistory market={market} />}
       </div>}
@@ -99,7 +102,7 @@ function Meter({ share, tone }: { share: number | null; tone: string }) {
   </div>;
 }
 
-function Observations({ report, compact, lead }: Pick<Props, "report" | "compact"> & { lead?: MarketSignal | null }) {
+function Observations({ report, compact, lead, chartPoolScope }: Pick<Props, "report" | "compact"> & { lead?: MarketSignal | null; chartPoolScope: string }) {
   const { t } = useLanguage();
   const { pool, tape, holders, now } = report;
   const a = pool?.activity;
@@ -142,7 +145,7 @@ function Observations({ report, compact, lead }: Pick<Props, "report" | "compact
     </div>
     {pool && <Flow pool={pool} now={now} />}
     {report.common.filter(s => !lead || s.kind !== lead.kind || s.pool !== lead.pool).map(s =>
-      <p className="text-amber-200" key={s.kind}>{s.kind === "top10" ? "Token" : t("Pool đã chọn", "Selected pool")} · {message(s, t)}</p>)}
+      <p className="text-amber-200" key={s.kind}>{s.kind === "top10" ? "Token" : chartPoolScope} · {message(s, t)}</p>)}
     <p>{compact ? t("Dấu — là thiếu dữ liệu.", "A dash means data is missing.") :
       t("Mở từng mức để xem tuyến. Số chặng đã đối chiếu / tổng số chặng mua và bán. Dấu — là thiếu dữ liệu.",
         "Expand a size to see matched hops across both routes. A dash means data is missing.")}</p>

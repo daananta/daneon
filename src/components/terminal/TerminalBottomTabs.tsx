@@ -211,14 +211,14 @@ function SortableTh({
       aria-sort={
         active ? (direction === "asc" ? "ascending" : "descending") : undefined
       }
-      className={`px-2 py-1.5 font-medium ${
+      className={`px-1.5 py-1.5 font-medium @[460px]:px-2 ${
         align === "right" ? "text-right" : "text-left"
       } ${className}`.trim()}
     >
       <button
         type="button"
         onClick={onSort}
-        className={`nodrag nopan inline-flex items-center gap-1 rounded text-[11px] font-medium uppercase tracking-wider transition-colors ${
+        className={`nodrag nopan inline-flex items-center gap-0.5 rounded text-[10px] font-medium uppercase tracking-normal transition-colors @[460px]:gap-1 @[460px]:text-[11px] @[460px]:tracking-wider ${
           active ? "text-accent" : "text-zinc-400 hover:text-zinc-100"
         } ${align === "right" ? "ml-auto flex-row-reverse" : ""}`}
       >
@@ -1556,7 +1556,7 @@ export function TerminalBottomTabs({
     <div className="@container flex h-full w-full flex-col overflow-hidden bg-surface-1">
       {/* Unified Single-Row 36px Market Data Toolbar (Tabs + Inline Filters + Utilities + Snap Chevron) */}
       <div
-        className={`flex h-9 shrink-0 items-center justify-between gap-2 overflow-hidden bg-surface-0 px-2.5 ${
+        className={`flex h-9 shrink-0 items-center justify-between gap-1 overflow-hidden bg-surface-0 px-1.5 @[520px]:gap-2 @[520px]:px-2.5 ${
           collapsed ? "" : "border-b border-border"
         }`}
       >
@@ -1588,17 +1588,17 @@ export function TerminalBottomTabs({
                     ? t("Nhấn lần nữa để thu gọn", "Click again to collapse")
                     : undefined
                 }
-                className={`nodrag nopan inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[var(--radius-control)] border px-2 py-1 text-[11.5px] font-medium transition-colors ${
+                className={`nodrag nopan inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[var(--radius-control)] border px-1.5 py-1 text-[11px] font-medium transition-colors @[520px]:px-2 @[520px]:text-[11.5px] ${
                   active
                     ? "border-zinc-700 bg-surface-2 font-semibold text-zinc-100"
                     : "border-transparent text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
                 }`}
               >
-                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <Icon className="hidden h-3.5 w-3.5 shrink-0 @[520px]:inline-block" aria-hidden="true" />
                 <span className="whitespace-nowrap">{label}</span>
                 {badge && (
                   <span
-                    className={`shrink-0 rounded px-1 font-mono text-[10px] tabular-nums ${
+                    className={`hidden shrink-0 rounded px-1 font-mono text-[10px] tabular-nums @[460px]:inline ${
                       accentBadge
                         ? "bg-accent/15 text-accent"
                         : active
@@ -2354,11 +2354,11 @@ export function TerminalBottomTabs({
                         active={tradeSort.key === "timestamp"}
                         direction={tradeSort.dir}
                         onSort={() => toggleTradeSort("timestamp")}
-                        className="pl-2.5"
+                        className="pl-2 @[460px]:pl-2.5"
                       />
                       <th
                         scope="col"
-                        className="px-2 py-1.5 text-left text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                        className="px-1.5 py-1.5 text-left text-[10px] font-medium uppercase tracking-normal text-zinc-400 @[460px]:px-2 @[460px]:text-[11px] @[460px]:tracking-wider"
                       >
                         {t("Loại", "Type")}
                       </th>
@@ -2390,7 +2390,7 @@ export function TerminalBottomTabs({
                       />
                       <th
                         scope="col"
-                        className="px-2.5 py-1.5 text-right text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                        className="hidden px-2.5 py-1.5 text-right text-[11px] font-medium uppercase tracking-wider text-zinc-400 @[460px]:table-cell"
                       >
                         {t("Ví", "Maker")}
                       </th>
@@ -2411,14 +2411,14 @@ export function TerminalBottomTabs({
                           key={`${trade.txHash}_${idx}`}
                           className="transition-colors hover:bg-surface-2/60"
                         >
-                          <td className="whitespace-nowrap px-2.5 py-1.5 text-[11px] text-zinc-400">
+                          <td className="whitespace-nowrap px-1.5 py-1.5 text-[11px] text-zinc-400 @[460px]:px-2.5">
                             {formatRelativeAge(
                               trade.timestamp,
                               nowMs,
                               locale
                             )}
                           </td>
-                          <td className="whitespace-nowrap px-2 py-1.5">
+                          <td className="whitespace-nowrap px-1.5 py-1.5 @[460px]:px-2">
                             <span
                               className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-semibold leading-none ${
                                 isBuy
@@ -2441,16 +2441,16 @@ export function TerminalBottomTabs({
                             )}
                           </td>
                           <td
-                            className={`whitespace-nowrap px-2 py-1.5 text-right ${
+                            className={`whitespace-nowrap px-1.5 py-1.5 text-right @[460px]:px-2 ${
                               isBuy ? "text-up" : "text-down"
                             }`}
                           >
                             {formatTokenPrice(trade.priceUsd)}
                           </td>
-                          <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-200">
+                          <td className="whitespace-nowrap px-1.5 py-1.5 text-right text-zinc-200 @[460px]:px-2">
                             {formatCompactAmount(tokenAmount)}
                           </td>
-                          <td className="relative whitespace-nowrap px-3 py-1.5 text-right">
+                          <td className="relative whitespace-nowrap px-2 py-1.5 text-right @[460px]:px-3">
                             <div
                               aria-hidden="true"
                               className={`pointer-events-none absolute inset-y-[2px] right-1 rounded-[2px] ${
@@ -2467,7 +2467,7 @@ export function TerminalBottomTabs({
                               {formatTradeTotalUsd(trade.volumeUsd)}
                             </span>
                           </td>
-                          <td className="whitespace-nowrap px-2.5 py-1.5 text-right">
+                          <td className="hidden whitespace-nowrap px-2.5 py-1.5 text-right @[460px]:table-cell">
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
@@ -3082,7 +3082,10 @@ export function TerminalBottomTabs({
                           <td className="whitespace-nowrap px-2 py-1.5 font-sans font-medium text-zinc-100">
                             <div className="leading-tight">{p.name}</div>
                             <div className="text-[10px] font-normal text-zinc-500 @[640px]/pools:hidden">
-                              {p.dexName} · {feePercent(p.feeTierBps)}
+                              {p.dexName}
+                              {p.feeTierBps != null && Number.isFinite(p.feeTierBps)
+                                ? ` · ${feePercent(p.feeTierBps)}`
+                                : ""}
                             </div>
                           </td>
                           <td className="hidden whitespace-nowrap px-2 py-1.5 font-sans text-zinc-400 @[640px]/pools:table-cell">

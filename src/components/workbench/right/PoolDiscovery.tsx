@@ -29,16 +29,16 @@ export function PoolDiscovery({ activeAddress, onSelect }: {
     ? new Date(query.data.observedAt).toLocaleTimeString([], { hour12: false })
     : null;
   return (
-    <section data-testid="pool-discovery" className="@container w-full border-b border-border pb-4">
+    <section data-testid="pool-discovery" className="@container w-full border-b border-border pb-2.5">
       <div className="mb-1 flex items-center justify-between gap-1">
         <h2 className="text-sm font-semibold text-zinc-100">{t("Pool đang thịnh hành", "Trending pools")}</h2>
         <button type="button" disabled={query.isFetching} onClick={() => void query.refetch()}
           aria-label={t("Tải lại các pool", "Refresh pools")}
-          className="rounded p-2 text-zinc-400 transition hover:bg-surface-2 hover:text-zinc-100">
+          className="rounded p-1.5 text-zinc-400 transition hover:bg-surface-2 hover:text-zinc-100">
           <RefreshCw className={`size-3.5 ${query.isFetching ? "animate-spin" : ""}`} />
         </button>
       </div>
-      <div className="mb-2 flex flex-wrap gap-1" data-testid="pool-filters">
+      <div className="mb-1.5 flex flex-wrap gap-1" data-testid="pool-filters">
         {(["trending", "rising", "fading", "turnover"] as const).map(option => (
           <button type="button" key={option} aria-pressed={selected === option}
             disabled={snapshot && option !== "trending"} onClick={() => setView(option)}
@@ -50,7 +50,7 @@ export function PoolDiscovery({ activeAddress, onSelect }: {
       </div>
       {rows.length ? (
         <>
-          <p className="mb-3 text-xs leading-relaxed text-zinc-400">
+          <p className="mb-2 text-[11.5px] leading-snug text-zinc-400">
             {turnoverView ? t("Khối lượng 24h / thanh khoản pool.", "24h volume divided by pool liquidity.")
               : t("KL 1h so với trung bình mỗi giờ của 5 giờ trước.", "1h volume vs. the hourly average of the prior 5h.")}
           </p>
@@ -68,7 +68,7 @@ export function PoolDiscovery({ activeAddress, onSelect }: {
                 <button key={pool.address} type="button" data-testid="explore-pool"
                   title={`${pool.name} · ${pool.dexName} · ${pool.address}`}
                   onClick={() => onSelect(pool)}
-                  className="group col-span-full grid grid-cols-subgrid items-center rounded-[var(--radius-control)] py-2 text-right text-xs font-medium text-zinc-200 transition hover:bg-surface-2">
+                  className="group col-span-full grid grid-cols-subgrid items-center rounded-[var(--radius-control)] py-1.5 text-right text-xs font-medium text-zinc-200 transition hover:bg-surface-2">
                   <span className="flex min-w-0 items-center gap-2 text-left">
                     <CoinIcon symbol={pool.baseSymbol} mint={pool.baseMint} imageUrl={pool.baseImageUrl} size={24} />
                     <span className="min-w-0">
@@ -88,7 +88,7 @@ export function PoolDiscovery({ activeAddress, onSelect }: {
               );
             })}
           </div>
-          <p className={`mt-2 text-[11px] ${snapshot ? "text-amber-300" : "text-zinc-400"}`}>
+          <p className={`mt-1.5 text-[11px] ${snapshot ? "text-amber-300" : "text-zinc-400"}`}>
             {source && `${source} · `}
             {snapshot ? t("Bản lưu", "Snapshot") : t("Lấy lúc", "As of")} {time}
           </p>

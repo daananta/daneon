@@ -47,7 +47,11 @@ export interface RightSidebarProps {
     pinnedTarget?: PinnedElementContext | null;
   } | null;
   prefillPrompt?: { id: number; text: string } | null;
-  onPlanApplied: (result: WhiteboardPlanResponse, prompt: string) => void;
+  onPlanApplied: (
+    result: WhiteboardPlanResponse,
+    prompt: string,
+    refreshTarget?: import("@/lib/genui/types").RefreshPlanTarget | null
+  ) => void;
   onRunSlashCommand?: (cmd: ParsedSlashCommand) => string | boolean | void;
   onRunningChange?: (running: boolean) => void;
 }

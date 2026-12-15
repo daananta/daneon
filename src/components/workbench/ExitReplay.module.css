@@ -108,7 +108,7 @@
 .bars b { color: var(--ink); font-weight: 500; }
 .bars i { display: block; height: 6px; background: #9c9fa6; border-radius: 2px; margin-top: 5px; }
 .bars > div + div { margin-top: 11px; }
-.bars > div + div i { background: var(--warn); }
+.bars i[data-tone="warn"] { background: var(--warn); }
 .control { margin: 20px 0 10px; flex-wrap: wrap; }
 .control > div { border-radius: 7px; padding: 3px; background: #101317; display: flex; gap: 2px; }
 .control button { padding: 6px 12px; border-radius: 5px; color: #c1ccda; font-size: 12px; }

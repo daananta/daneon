@@ -246,7 +246,7 @@ describe("Polish & Regression Suite (Live Infrastructure + StrategyIR)", () => {
   });
 
   describe("Track A — UI/UX Polish Regressions", () => {
-    it("P0-1: defaults cold start to EN, opens Assistant on desktop >=1024px, and prevents parallel pool preset fallback overwrite", () => {
+    it("P0-1: defaults cold start to EN, opens Assistant on wide desktop >1366px (closed <=1366px unless saved open), and prevents parallel pool preset fallback overwrite", () => {
       const i18nSource = fs.readFileSync(
         path.resolve(process.cwd(), "src/lib/i18n.tsx"),
         "utf8",
@@ -258,11 +258,14 @@ describe("Polish & Regression Suite (Live Infrastructure + StrategyIR)", () => {
       expect(i18nSource).toContain('useState<Locale>("en")');
       expect(layoutSource).toContain('<html lang="en"');
 
-      expect(shouldAutoOpenAiSidebar(1280, null)).toBe(true);
-      expect(shouldAutoOpenAiSidebar(1024, null)).toBe(true);
+      expect(shouldAutoOpenAiSidebar(1440, null)).toBe(true);
+      expect(shouldAutoOpenAiSidebar(1366, null)).toBe(false);
+      expect(shouldAutoOpenAiSidebar(1280, null)).toBe(false);
+      expect(shouldAutoOpenAiSidebar(1024, null)).toBe(false);
       expect(shouldAutoOpenAiSidebar(1280, "open")).toBe(true);
       expect(shouldAutoOpenAiSidebar(1280, "closed")).toBe(false);
       expect(shouldAutoOpenAiSidebar(768, null)).toBe(false);
+      expect(shouldAutoOpenAiSidebar(768, "open")).toBe(false);
 
       const presetStates = new Map<
         "top-solana" | "rwa" | "meme",

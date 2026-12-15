@@ -1118,10 +1118,10 @@ function SimulationPanel({
             data-testid="genui-inspect-toggle"
             aria-pressed={inspectMode}
             title={t(
-              "Chọn phần tử để comment sửa trực tiếp (Esc để thoát)",
-              "Pick an element to comment & edit (Esc to exit)"
+              "Chọn khối để góp ý và sửa trực tiếp (Esc để thoát)",
+              "Pick a block to comment & edit (Esc to exit)"
             )}
-            aria-label={t("Chọn sửa phần tử", "Inspect element to edit")}
+            aria-label={t("Sửa khối dữ liệu", "Edit block")}
             onClick={() => {
               setInspectMode((prev) => {
                 if (prev) setPinnedTarget(null);
@@ -1136,7 +1136,7 @@ function SimulationPanel({
           >
             <Crosshair className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="hidden @[640px]:inline">
-              {t("Chọn sửa", "Inspect")}
+              {t("Sửa khối", "Edit block")}
             </span>
           </button>
 

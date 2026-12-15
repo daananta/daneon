@@ -21,6 +21,16 @@ type Props = Pick<SizeProps, "market" | "quoteSymbol"> & {
   setAllowEstimate: (allow: boolean) => void;
 };
 const pct = (n?: number | null) => n == null ? "—" : n.toFixed(2) + "%";
+const formatSource = (source?: string | null) =>
+  source === "coingecko-pro"
+    ? "CoinGecko Pro"
+    : source === "geckoterminal-public"
+      ? "GeckoTerminal"
+      : source === "solana-rpc+coingecko"
+        ? "RPC + CoinGecko"
+        : source === "solana-rpc"
+          ? "Solana RPC"
+          : source || "—";
 
 export function ExitIntelligence({ market, quoteSymbol, snapshot, report, now, limit, cap, setCap, capBps, allowEstimate, setAllowEstimate }: Props) {
   const { t } = useLanguage();
@@ -118,10 +128,10 @@ export function ExitIntelligence({ market, quoteSymbol, snapshot, report, now, l
             "Dự trữ BisonFi = WSOL × giá WSOL + USDC × giá USDC. Đây là số dư hai kho, chưa biết độ sâu khớp lệnh.",
             "BisonFi reserves = WSOL × WSOL price + USDC × USDC price. The two vault balances do not establish executable depth.")}</p>}
           {rpc && <p>Solana RPC · {new Date(rpc.at).toISOString().slice(11,19)} UTC · Slot {rpc.slot ?? "—"}</p>}
-          {report.quality && <p>{report.quality.source} · GT Score · {new Date(report.quality.observedAt).toISOString().slice(11,19)} UTC</p>}
+          {report.quality && <p>{formatSource(report.quality.source)} · GT Score · {new Date(report.quality.observedAt).toISOString().slice(11,19)} UTC</p>}
           <p>{t("DaNeon cảnh báo khi GT Score dưới 45. Kiểm tra honeypot", "DaNeon flags GT Score below 45. Honeypot check")} · {report.quality?.honeypot == null
             ? t("Chưa rõ", "Unknown") : report.quality.honeypot ? t("Có cảnh báo", "Flagged") : t("Chưa thấy cờ", "No flag")}</p>
-          {report.holders?.top40 != null && <p>{report.holders.source} · Top 40 {report.wrappedSol && "WSOL "}= 1–10 + 11–20 + 21–40 · {new Date(report.holders.updatedAt).toISOString().slice(0,16).replace("T", " ")} UTC</p>}
+          {report.holders?.top40 != null && <p>{formatSource(report.holders.source)} · Top 40 {report.wrappedSol && "WSOL "}= 1–10 + 11–20 + 21–40 · {new Date(report.holders.updatedAt).toISOString().slice(0,16).replace("T", " ")} UTC</p>}
           {rpc?.flags.some(f => f.startsWith("TransferFee")) && <p className="text-amber-200">
             {t("Phí chuyển là cấu hình mint, có thể áp dụng từ kỳ sau.", "Transfer fee is a mint setting and may start in a future epoch.")}</p>}
           <p>{t("Hai báo giá độc lập, trước phí mạng. 1 USDC ≈ $1. Không trừ phí chuyển lần hai. Quyền đóng băng hay hook cần kiểm tra riêng.",

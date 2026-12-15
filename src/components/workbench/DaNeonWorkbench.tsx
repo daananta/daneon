@@ -24,6 +24,7 @@ import {
   ArrowRightLeft,
   ArrowUp,
   ExternalLink,
+  History,
   Loader2,
   MessageSquare,
   PieChart,
@@ -179,7 +180,8 @@ export function shouldAutoOpenAiSidebar(
 ): boolean {
   if (storedPref === "closed") return false;
   if (innerWidth < 1024) return false;
-  return true;
+  if (storedPref === "open") return true;
+  return innerWidth > 1366;
 }
 
 function nextRootPosition(nodes: WhiteboardNodeItem[]): { x: number; y: number } {
@@ -339,7 +341,7 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
     hydrateFromStorage();
   }, [hydrateFromStorage]);
 
-  // Open Assistant drawer by default on desktop (>= 1024px) unless user explicitly closed it
+  // Open Assistant drawer by default on wide desktop (> 1366px) unless user explicitly saved a preference
   useEffect(() => {
     if (hasInitializedAiSidebarRef.current) return;
     hasInitializedAiSidebarRef.current = true;
@@ -1672,7 +1674,11 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
   );
 
   const handlePlanApplied = useCallback(
-    (result: WhiteboardPlanResponse, prompt: string) => {
+    (
+      result: WhiteboardPlanResponse,
+      prompt: string,
+      refreshTarget?: import("@/lib/genui/types").RefreshPlanTarget | null
+    ) => {
       const trimmedPrompt = prompt.trim();
       const curState = useWorkbenchStore.getState();
       const fallbackAddr =
@@ -1702,8 +1708,30 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
         newlyAddedNodes[newlyAddedNodes.length - 1] ??
         null;
 
+      const isTargetedRefresh = Boolean(refreshTarget?.nodeId && result.action !== "update_genui");
+      const refreshNode = isTargetedRefresh
+        ? curState.graph.nodes.find(
+            (n) =>
+              n.id === refreshTarget!.nodeId &&
+              n.kind === "genui-app" &&
+              (!refreshTarget!.specId ||
+                !n.genUiApp?.specId ||
+                n.genUiApp.specId === refreshTarget!.specId)
+          )
+        : undefined;
+      const freshRefreshGenUi =
+        newlyAddedNodes.find((n) => n.kind === "genui-app" && Boolean(n.genUiApp)) ??
+        (result.updatedNodeId
+          ? hydratedNodes.find((n) => n.id === result.updatedNodeId && n.kind === "genui-app" && Boolean(n.genUiApp))
+          : undefined) ??
+        (result.action === "replace"
+          ? hydratedNodes.find((n) => n.kind === "genui-app" && Boolean(n.genUiApp))
+          : undefined) ??
+        null;
+
       const targetStillExists = Boolean(
-        result.action !== "update_genui" &&
+        !isTargetedRefresh &&
+          result.action !== "update_genui" &&
           targetNewTabId &&
           curState.graph.nodes.some(
             (n) => n.id === targetNewTabId && n.kind === "new-tab"
@@ -1798,7 +1826,26 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
         return { nodes, idRemap };
       };
 
-      if (result.action === "tail_chain" || result.action === "branch") {
+      if (isTargetedRefresh) {
+        // Refresh plan only replaces the still-open target tab in-place; if closed or superseded
+        // while in-flight, discard the result so a closed tab never resurrects or duplicates (M10/M11).
+        if (!refreshNode || !freshRefreshGenUi?.genUiApp) return;
+        finalNodes = curState.graph.nodes.map((n) =>
+          n.id === refreshNode.id
+            ? {
+                ...n,
+                title: freshRefreshGenUi.title,
+                poolAddress: freshRefreshGenUi.poolAddress || n.poolAddress,
+                params: freshRefreshGenUi.params,
+                genUiApp: freshRefreshGenUi.genUiApp,
+                genUiValues: freshRefreshGenUi.genUiValues,
+                sourcePrompt: n.sourcePrompt ?? (trimmedPrompt || undefined),
+              }
+            : n
+        );
+        finalEdges = curState.graph.edges;
+        focusTargetId = refreshNode.id;
+      } else if (result.action === "tail_chain" || result.action === "branch") {
         // Merge ONLY newly added nodes onto the CURRENT live board so closed tabs/edges never resurrect.
         const rebalanceTitles = new Set<string>();
         for (const { kind, genUiApp, title } of newlyAddedNodes) {
@@ -1876,7 +1923,7 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
       } else if (result.action === "update_genui" && result.updatedNodeId) {
         // A scoped edit only replaces the simulation, preserving the original prompt and panel positions.
         const patch = finalNodes.find(n => n.id === result.updatedNodeId);
-        if (!patch?.genUiApp) return;
+        if (!patch?.genUiApp || !curState.graph.nodes.some(n => n.id === patch.id)) return;
         finalNodes = curState.graph.nodes.map(n => n.id === patch.id ? {
           ...n, title: patch.title, params: patch.params, genUiApp: patch.genUiApp, genUiValues: patch.genUiValues,
         } : n);
@@ -2252,6 +2299,24 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
       </header>
 
       {showReplay && <ExitReplay recording={showReplay} dialog={replayDialog} onViewOrder={() => {
+        const cur = useWorkbenchStore.getState();
+        const activeAddr = activePool?.address ?? cur.activePoolAddress;
+        const poolRoot =
+          cur.graph.nodes.find((n) => n.kind === "pool-root" && n.poolAddress === activeAddr) ??
+          cur.graph.nodes.find((n) => n.kind === "pool-root");
+        if (poolRoot) {
+          requestFocusNode(poolRoot.id);
+        } else {
+          const fallbackPool = activePool ?? findPrimarySolPool(mergedPools);
+          if (fallbackPool) {
+            const newTab = cur.graph.nodes.find((n) => n.kind === "new-tab");
+            if (newTab) {
+              handleTransformNewTabToPool(newTab.id, fallbackPool);
+            } else {
+              handleSelectPrimaryPool(fallbackPool);
+            }
+          }
+        }
         if (window.innerWidth < 1024) setRightOpen(false);
         if (!swapPaneVisible) dockHandleRef.current?.setSwapVisible(true);
         requestAnimationFrame(() => {
@@ -2433,8 +2498,9 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
               const dlg = replayDialog.current;
               if (dlg && !dlg.open) dlg.showModal();
             }}
-            className="px-1 font-sans text-accent hover:underline">
-            {t("Xem lại", "Exit replay")}
+            className="inline-flex items-center gap-1 rounded-full border border-accent/35 bg-accent/10 px-2 py-0.5 font-sans text-[11px] font-medium text-accent transition hover:border-accent/60 hover:bg-accent/20">
+            <History className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{t("Xem lại", "Exit replay")}</span>
           </button>}
           <span className="hidden sm:inline">Solana Mainnet · Jupiter</span>
           <span aria-hidden="true" className="hidden text-zinc-700 md:inline">

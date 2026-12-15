@@ -101,6 +101,9 @@ async function workbench(nodes: WhiteboardNodeItem[] = [node("chart")]) {
   client.setQueryData(["solana-pools", "top-solana"], { pools: [pool] });
   render(<DaNeonWorkbench />, { wrapper: Providers });
   await act(async () => {});
+  if (screen.getByTestId("right-ai-sidebar").getAttribute("data-state") === "closed") {
+    fireEvent.click(screen.getByTestId("toggle-ai-sidebar"));
+  }
   const sidebar = within(screen.getByTestId("right-ai-sidebar"));
   return (prompt: string) => {
     fireEvent.change(sidebar.getByLabelText("Enter prompt or command"), { target: { value: prompt } });
@@ -337,7 +340,7 @@ function auditSpec(at: number) {
 }
 
 describe("simulation and execution tabs", () => {
-  it("sends the saved prompt once through Dockview and chat and leaves the old observation stale", async () => {
+  it("sends the saved prompt once through Dockview and chat and refreshes the stale tab in place without duplicating it", async () => {
     client.setQueryData(["terminal-pool-full", pool.address], { stale: false });
     dock.mockImplementation(props => <DockviewWorkspace {...props} />);
     const sourcePrompt = "Simulate buying SOL with 100 USDC";
@@ -351,11 +354,92 @@ describe("simulation and execution tabs", () => {
     expect(JSON.parse(String(request.mock.calls[0][1]?.body)).prompt).toBe(sourcePrompt);
     const refreshed = { ...node("new", "genui-app"), genUiApp: auditSpec(Date.now()) };
     await finish({ action: "tail_chain", newlyAddedNodeIds: ["new"], nextGraph: { nodes: [original, refreshed], edges: [] } });
-    const [old, current] = store().graph.nodes;
-    expect(executionIssue(old.genUiApp, pool)).toBe("stale");
+    expect(store().graph.nodes).toHaveLength(1);
+    const [current] = store().graph.nodes;
+    expect(current.id).toBe("old");
+    expect(executionIssue(original.genUiApp, pool)).toBe("stale");
     expect(executionIssue(current.genUiApp, pool)).toBeUndefined();
     expect(current.sourcePrompt).toBe(sourcePrompt);
-    expect(store().selectedNodeId).toBe("new");
+    expect(store().selectedNodeId).toBe("old");
+  });
+
+  it("discards a refresh response if the user closed the stale tab while the refresh request was in-flight (M10)", async () => {
+    client.setQueryData(["terminal-pool-full", pool.address], { stale: false });
+    dock.mockImplementation(props => <DockviewWorkspace {...props} />);
+    const sourcePrompt = "Simulate buying SOL with 100 USDC";
+    const chart = node("chart");
+    const original = {
+      ...node("old", "genui-app"),
+      genUiApp: { ...auditSpec(Date.now() - 31_000), specId: "spec_stale_1" },
+      sourcePrompt,
+    };
+    await workbench([original, chart]);
+    const button = await screen.findByTestId<HTMLButtonElement>("genui-refresh-plan-btn");
+    const finish = await startPlan(() => fireEvent.click(button));
+
+    // User closes the stale tab before the refresh stream finishes
+    act(() => store().removeNode("old"));
+    expect(store().graph.nodes.map(n => n.id)).toEqual(["chart"]);
+
+    const refreshed = {
+      ...node("new", "genui-app"),
+      genUiApp: { ...auditSpec(Date.now()), specId: "spec_fresh_2" },
+    };
+    await finish({
+      action: "tail_chain",
+      newlyAddedNodeIds: ["new"],
+      nextGraph: { nodes: [chart, original, refreshed], edges: [] },
+    });
+
+    // Closed tab MUST NOT resurrect or spawn a duplicate tab
+    expect(store().graph.nodes.map(n => n.id)).toEqual(["chart"]);
+  });
+
+  it("keeps a popped-out ExecutionFlowPanel bound to the old specId disconnected when Refresh plan replaces the parent tab in-place (M11)", async () => {
+    client.setQueryData(["terminal-pool-full", pool.address], { stale: false });
+    dock.mockImplementation(props => <DockviewWorkspace {...props} />);
+    const sourcePrompt = "Simulate buying SOL with 100 USDC";
+    const oldSpec = { ...auditSpec(Date.now() - 31_000), specId: "spec_old_1" };
+    const original = { ...node("old", "genui-app"), genUiApp: oldSpec, sourcePrompt };
+    const poppedFlow = {
+      ...node("flow_1", "execution-flow"),
+      title: "Flow · Audit",
+      executionFlowConfig: {
+        titleVi: "Quy trình",
+        titleEn: "Flow",
+        baseSymbol: "SOL",
+        baseMint: pool.baseMint,
+        poolAddress: pool.address,
+        sourceGenUiNodeId: "old",
+        specId: "spec_old_1",
+        steps: [],
+        edges: [],
+      },
+    };
+    await workbench([original, poppedFlow]);
+    const button = await screen.findByTestId<HTMLButtonElement>("genui-refresh-plan-btn");
+    const finish = await startPlan(() => fireEvent.click(button));
+    const freshSpec = { ...auditSpec(Date.now()), specId: "spec_fresh_2" };
+    const refreshed = { ...node("new", "genui-app"), genUiApp: freshSpec };
+    await finish({
+      action: "tail_chain",
+      newlyAddedNodeIds: ["new"],
+      nextGraph: { nodes: [original, poppedFlow, refreshed], edges: [] },
+    });
+
+    // Still 1 simulation tab (in-place updated) + 1 old popped flow tab
+    const genNodes = store().graph.nodes.filter(n => n.kind === "genui-app");
+    expect(genNodes).toHaveLength(1);
+    expect(genNodes[0].id).toBe("old");
+    expect(genNodes[0].genUiApp?.specId).toBe("spec_fresh_2");
+    // Old popped flow still pins spec_old_1 -> M11 keeps it disconnected from spec_fresh_2
+    const flowNode = store().graph.nodes.find(n => n.id === "flow_1")!;
+    expect(flowNode.executionFlowConfig?.specId).toBe("spec_old_1");
+    render(
+      <ExecutionFlowPanel node={flowNode} pool={pool} allPools={[pool]} allNodes={store().graph.nodes} />,
+      { wrapper: Providers },
+    );
+    expect(screen.getByText(/Linked simulation tab closed/i)).toBeTruthy();
   });
 
   it("runs the original prompt only on stale data and disables refresh during a request", () => {

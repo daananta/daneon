@@ -183,6 +183,9 @@ describe("B19 · QuotaExceededError preserves previous workspaces, syncs RAM, an
 
     render(<DaNeonWorkbench />, { wrapper: Providers });
     await act(async () => {});
+    if (screen.getByTestId("right-ai-sidebar").getAttribute("data-state") === "closed") {
+      fireEvent.click(screen.getByTestId("toggle-ai-sidebar"));
+    }
 
     const sidebar = within(screen.getByTestId("right-ai-sidebar"));
     const send = (prompt: string) => {
