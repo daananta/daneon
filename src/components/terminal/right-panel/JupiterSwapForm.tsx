@@ -530,7 +530,12 @@ export function JupiterSwapForm({
           </div>
           {exitQuote.value && (
             <div className="flex flex-wrap items-baseline justify-between gap-x-1">
-              <span className="text-[10px] text-zinc-400">{t("Trước phí mạng", "Excl. network fee")}</span>
+              <span
+                title={t("Chưa gồm phí mạng Solana", "Before Solana network fees")}
+                className="text-[10px] text-zinc-500"
+              >
+                {t("Chênh lệch", "Delta")}
+              </span>
               <span data-testid="roundtrip-delta"
                 className={`ml-auto font-mono font-medium ${exitQuote.value.changePct < 0 ? "text-down" : "text-zinc-200"}`}>
                 {formatQuoteAtoms(exitQuote.value.deltaRaw, exitQuote.value.decimals, true)} {quoteSymbol} · {formatQuoteDelta(exitQuote.value.changePct)}

@@ -10,7 +10,6 @@ import { isLiveTicketQuote } from "@/lib/ticket-quote";
 import { effectiveFeeBps } from "@/lib/market-risk/pool-fees";
 import { useQuery } from "@tanstack/react-query";
 import { Loader2, PieChart, Route, Wallet } from "lucide-react";
-import { toast } from "sonner";
 import { CoinIcon } from "@/components/ui/CoinIcon";
 import { PanelState } from "@/components/ui/PanelState";
 import { useLanguage } from "@/lib/i18n";
@@ -47,7 +46,6 @@ import { DemoPortfolioMini } from "./right-panel/DemoPortfolioMini";
 import {
   formatEditableQuantity,
   matchesTypedQuantity,
-  formatUtcShortDate,
   KNOWN_MINT_DECIMALS,
   MIN_DEMO_BUY_USD,
   MIN_DEMO_SELL_USD,
@@ -57,7 +55,6 @@ import {
 } from "./right-panel/helpers";
 import { JupiterSwapForm } from "./right-panel/JupiterSwapForm";
 import { MainnetSimReceipt } from "./right-panel/MainnetSimReceipt";
-import { PoolContractAccordion } from "./right-panel/PoolContractAccordion";
 import { SwapSettingsPopover } from "./right-panel/SwapSettingsPopover";
 import { useSwapExecution } from "./right-panel/useSwapExecution";
 import { VerdictChecklistCard } from "./right-panel/VerdictChecklistCard";
@@ -110,13 +107,12 @@ export function TerminalRightStats({
   onRetry,
   error = null,
 }: TerminalRightStatsProps) {
-  const { locale, t } = useLanguage();
+  const { t } = useLanguage();
   const poolAddress = poolDetail?.address ?? pool?.address ?? "";
   const baseMint = poolDetail?.baseToken.address ?? pool?.baseMint ?? "";
   const [buyInput, setBuyInput] = useState({ poolAddress, baseMint, value: "200" });
   const swapAmountInput = buyInput.poolAddress === poolAddress && buyInput.baseMint === baseMint ? buyInput.value : "";
   const setSwapAmountInput = (value: string) => setBuyInput({ poolAddress, baseMint, value });
-  const [copiedKey, setCopiedKey] = useState<"mint" | "pool" | null>(null);
 
   // Global Demo Mode & virtual balance from shared Zustand store
   const swapMode = useWorkbenchStore((s) => s.tradingMode);
@@ -581,21 +577,6 @@ export function TerminalRightStats({
       ? `https://jup.ag/swap/${quoteSymbol}-${baseMint}`
       : `https://jup.ag/swap/${baseMint}-${quoteSymbol}`
     : (poolDetail?.jupiterSwapUrl ?? pool?.jupiterSwapUrl ?? "https://jup.ag/");
-  const geckoTerminalUrl =
-    poolDetail?.geckoTerminalUrl ??
-    pool?.geckoTerminalUrl ??
-    (poolAddress
-      ? `https://www.geckoterminal.com/solana/pools/${poolAddress}`
-      : "https://www.geckoterminal.com/");
-  const solscanTokenUrl =
-    poolDetail?.solscanTokenUrl ??
-    (baseMint ? `https://solscan.io/token/${baseMint}` : "https://solscan.io/");
-  const coingeckoUrl = coinOverview?.coingeckoCoinId
-    ? `https://www.coingecko.com/en/coins/${coinOverview.coingeckoCoinId}`
-    : pool?.coingeckoCoinId
-      ? `https://www.coingecko.com/en/coins/${pool.coingeckoCoinId}`
-      : geckoTerminalUrl;
-
   const simScopeKey = `${quoteScopeKey}:${activeAmountRaw}:${slippageBps}:${priorityFeeTier}:${jitoMev ? "jito" : "std"}`;
 
   const intent = { inputMint: activeInputMint, outputMint: activeOutputMint, amountRaw: activeAmountRaw, slippageBps };
@@ -610,22 +591,6 @@ export function TerminalRightStats({
     executing,
   );
   const { jupiterQuote, jupiterError, isQuoteFetching, lastFetchedAt } = ticket;
-
-  const handleCopy = async (text: string, key: "mint" | "pool") => {
-    if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      toast.success(
-        key === "mint"
-          ? t("Đã sao chép địa chỉ Mint", "Mint address copied")
-          : t("Đã sao chép địa chỉ Pool", "Pool address copied"),
-      );
-      setTimeout(() => setCopiedKey(null), 1500);
-    } catch {
-      toast.error(t("Không thể sao chép địa chỉ", "Clipboard copy failed"));
-    }
-  };
 
   const isSelfSwapPair = Boolean(baseMint && baseMint === quoteMint);
 
@@ -642,15 +607,7 @@ export function TerminalRightStats({
       activeAmountRaw !== "0",
   );
 
-  // Valuation metrics (for collapsible Pool & Contract Details)
-  const marketCapUsd =
-    coinOverview?.marketCapUsd ?? poolDetail?.marketCapUsd ?? pool?.marketCapUsd ?? null;
-  const fdvUsd =
-    coinOverview?.fdvUsd ?? poolDetail?.fdvUsd ?? pool?.fdvUsd ?? null;
   const vol24h = poolDetail ? poolDetail.volumeUsd.h24 : pool?.volume24hUsd ?? null;
-  const volToLiq = reserveUsd > 0 && vol24h != null ? vol24h / reserveUsd : null;
-  const circulatingSupply = coinOverview?.circulatingSupply ?? null;
-  const poolCreatedAt = poolDetail?.poolCreatedAt ?? pool?.poolCreatedAt ?? null;
 
   // On-chain security inputs for the unified 6-criteria checklist truth engine
   const cgSafety = solanaIntel?.coingecko;
@@ -926,7 +883,6 @@ export function TerminalRightStats({
 
   const effectiveUpdatedAt =
     updatedAt ?? (intelQuery.dataUpdatedAt || lastFetchedAt || null);
-  const formattedCreatedDate = formatUtcShortDate(poolCreatedAt, locale);
   const routeLabelText = (() => {
     const plan = jupiterQuote?.routePlan;
     if (plan && plan.length > 0) {
@@ -1150,10 +1106,8 @@ export function TerminalRightStats({
 
             <VerdictChecklistCard
               verdict={verdict}
-              effectiveRiskAmountUsd={effectiveRiskAmountUsd}
-              hasValidOrderAmount={effectiveRiskAmountUsd > 0}
-              stressDropPct={stressDropPct}
-              baseSymbol={baseSymbol}
+              roundTripChangePct={exitQuote.value?.changePct ?? null}
+              roundTripLoading={exitQuote.loading}
               isBuySide={isBuySide}
               quoteSymbol={quoteSymbol}
               liveImpactPct={liveJupiterImpactPct}
@@ -1291,24 +1245,6 @@ export function TerminalRightStats({
                 />
               )}
             </section>
-
-            <div className="border-t border-border px-3 py-2.5">
-              <PoolContractAccordion
-                marketCapUsd={marketCapUsd}
-                fdvUsd={fdvUsd}
-                reserveUsd={reserveUsd}
-                volToLiq={volToLiq}
-                circulatingSupply={circulatingSupply}
-                formattedCreatedDate={formattedCreatedDate}
-                baseMint={baseMint}
-                poolAddress={poolAddress}
-                copiedKey={copiedKey}
-                onCopy={(text, key) => void handleCopy(text, key)}
-                solscanTokenUrl={solscanTokenUrl}
-                coingeckoUrl={coingeckoUrl}
-                geckoTerminalUrl={geckoTerminalUrl}
-              />
-            </div>
           </>
         ) : (
           <div

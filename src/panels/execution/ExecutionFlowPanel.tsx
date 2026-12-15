@@ -4247,15 +4247,9 @@ export function ExecutionPipelineRunner({
                         {chip.text}
                       </span>
                     ))}
-                    {receipt?.model && (
+                    {receipt?.lpScale !== undefined && receipt.lpScale < 1 && (
                       <span className="basis-full text-[11px] text-zinc-400">
-                        {receipt.model === "lp-inventory"
-                          ? t("LP Demo giữ nguyên cặp đã nạp, chưa tính tái cân bằng và phí.",
-                              "Demo LP tracks deposited tokens only. No rebalancing or fees.")
-                          : t("Demo chỉ tính gốc, mở khóa theo tỷ lệ trả nợ. Chưa tính lãi.",
-                              "Demo tracks principal only. Proportional unlock, no interest.")}
-                        {receipt.lpScale !== undefined && receipt.lpScale < 1 &&
-                          t(" Đã giảm cả hai phần theo lượng swap nhận được.", " Both legs reduced to match swap proceeds.")}
+                        {t("Đã cân lại 2 đầu LP theo lượng swap thực nhận.", "LP legs scaled to match swap proceeds.")}
                       </span>
                     )}
                     {preview && !preview.ok && !state.error && (

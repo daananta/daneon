@@ -112,9 +112,9 @@ export function BreakingPointPanel({ spec, evaluated, market, pool, now: clock }
       {selected && <div role="status" className="rounded-lg border border-accent/30 bg-accent/5 px-2.5 py-2">
         {preview ? <>
           <b>{t("Đang thử Kamino", "Kamino preview")} · {preview.collateral} · Slot {preview.slot}</b>
-          <p className="mt-1 text-[11px] text-zinc-300">{t("Ngưỡng", "Threshold")} {preview.thresholdPct}% · APY {preview.borrowApyPct.toFixed(3)}% · {t(
-            "Giữ APY cố định, quy đổi sang lãi đơn tương đương theo kỳ hạn. Chỉ áp dụng trong bảng này.",
-            "Constant APY converted to equivalent simple interest over this horizon. Applies only to this panel.")}</p>
+          <p className="mt-1 text-[11px] text-zinc-300">
+            {t("Ngưỡng", "Threshold")} {preview.thresholdPct}% · APY {preview.borrowApyPct.toFixed(3)}% · {t("Chỉ xem thử", "Preview only")}
+          </p>
         </> : <p>{t("Dữ liệu Kamino đã cũ. Đã trở về mô hình.", "Kamino data expired. Showing the model again.")}</p>}
         <button type="button" data-testid="reset-reserve" className="mt-1 py-0.5 text-accent" onClick={() => setSelected(undefined)}>
           {preview ? t("Về mô hình ban đầu", "Return to model") : t("Đóng", "Dismiss")}</button>
@@ -127,15 +127,19 @@ export function BreakingPointPanel({ spec, evaluated, market, pool, now: clock }
             <button type="submit" disabled={!valid || entered === loss} className="rounded border border-accent/40 bg-accent/10 px-3 py-1 text-xs font-medium text-accent disabled:opacity-50">{t("Thử", "Test")}</button>
           </span>
         </label>
-        <div className="text-zinc-400">{scan.balanced && t("Cân bằng · ", "Balanced · ")}
-          {scan.horizon && <>{scan.horizon} {t("ngày", "days")} · </>}{t("Trần", "Limit")} <b className="font-mono text-zinc-200">{usd(loss)}</b>
+        <div className="text-right text-zinc-400">
+          <div>
+            {scan.balanced && t("Cân bằng · ", "Balanced · ")}
+            {scan.horizon && <>{scan.horizon} {t("ngày", "days")} · </>}{t("Trần", "Limit")} <b className="font-mono text-zinc-200">{usd(loss)}</b>
+          </div>
+          <div className="text-[10.5px] text-zinc-500">
+            {limit.assumed && loss === limit.usd
+              ? t("Mặc định 10% vốn · chỉ thử", "10% default · read-only")
+              : t("Chỉ thử · không đổi kế hoạch", "Read-only · plan unchanged")}
+          </div>
         </div>
       </form>
       {!valid && <p className="text-amber-300">{t("Nhập số USD dương.", "Enter a positive USD amount.")}</p>}
-      <p className="text-[11px] leading-snug text-zinc-400">
-        {limit.assumed && loss === limit.usd && t("Mặc định 10% vốn lúc mở. ", "Defaults to 10% of opening capital. ")}
-        {t("Chỉ thử trên phân bổ hiện tại. Không đổi chiến lược.", "Tests the current allocation. Your plan stays unchanged.")}
-      </p>
       <div className="space-y-1 rounded-lg bg-surface-2 px-2.5 py-2 text-[11px] text-zinc-400">
         <div className="flex flex-wrap items-baseline justify-between gap-1">
           <b className="text-zinc-200">{t("Giá pool", "Pool spot")} · {spot ? usd(spot) : "—"}</b>

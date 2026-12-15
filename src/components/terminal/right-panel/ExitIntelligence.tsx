@@ -96,15 +96,10 @@ export function ExitIntelligence({ market, quoteSymbol, snapshot, report, now, l
       {invalid && <p className="text-amber-300">{t("Nhập 0,01–100% hoặc để trống.", "Enter 0.01–100% or leave blank.")}</p>}
       {!!review?.unknown && <p data-testid="unknown-exits" className="text-amber-300">
         {review.unknown} {t("mức bị loại vì chưa đủ dữ liệu cho trần TVL.", "excluded due to insufficient TVL data.")}</p>}
-      {!!showVenueMismatch && <p className="text-zinc-400">{t("Tuyến bán không khớp pool đang xem", "Sell route differs from chart pool")} · {market.dex}</p>}
-      <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-border pt-2 text-zinc-400">
+      {!!showVenueMismatch && <p className="text-[11px] text-zinc-400">{t("Tuyến bán khác pool đang xem", "Sell route differs from chart pool")} · {market.dex}</p>}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border pt-2 text-zinc-400">
         <span>Top 40 {report.wrappedSol && "WSOL "}<b className="font-mono text-zinc-200">{pct(report.holders?.top40)}</b></span>
         <span>GT Score <b className={score != null && score < 45 ? "text-amber-300" : "font-mono text-zinc-200"}>{score == null ? "—" : (score < 45 && score >= 44.95 ? "<45" : score.toFixed(1)) + "/100"}</b></span>
-        {size && <span>{t("Chặng khớp pool", "Pool matches")} {size.matched}/{size.total}</span>}
-        {coverage && coverage.total > 0 && <span>
-          {t("Chặng bán có TVL", "Sell hops with TVL")} {coverage.tvl}/{coverage.total}
-          {coverage.estimates > 0 && t(` · ${coverage.estimates} ước tính riêng`, ` · ${coverage.estimates} estimated separately`)}
-        </span>}
         <span>RPC · {rpc ? rpc.program : t("Chưa xác minh", "Unverified")}</span>
       </div>
       {review && capBps && <p className="font-mono text-zinc-300">
@@ -113,11 +108,13 @@ export function ExitIntelligence({ market, quoteSymbol, snapshot, report, now, l
       </p>}
       {report.quality?.honeypot && <p className="text-down">CoinGecko · Honeypot</p>}
       {!!rpc?.flags.length && <p className="text-amber-300">{rpc.flags.join(" · ")}</p>}
-      <p className="text-zinc-400">{t("Chỉ lọc theo chi phí và giới hạn TVL đã nhập. TVL không bảo đảm bán được.",
-        "Screens by cost and optional TVL cap only. Pool TVL cannot guarantee an exit.")}</p>
       <details className="text-zinc-400">
         <summary className="cursor-pointer text-accent">{t("Xem phép tính và nguồn", "Show your math")}</summary>
         <div className="mt-2 space-y-1 break-words leading-relaxed">
+          {size && <p>{t("Chặng khớp pool", "Pool matches")} {size.matched}/{size.total}
+            {coverage && coverage.total > 0 && <> · {t("Chặng bán có TVL", "Sell hops with TVL")} {coverage.tvl}/{coverage.total}
+              {coverage.estimates > 0 && t(` (${coverage.estimates} ước tính riêng)`, ` (${coverage.estimates} estimated separately)`)}</>}
+          </p>}
           {best?.entry && best.exit && <p className="font-mono text-zinc-200">Jupiter · {quoteChangeMath(best.amountRaw, best.exit.returnedRaw)} · {t("đơn vị nhỏ nhất", "atomic units")} · {t("trượt giá", "slippage")} {intent.slippageBps} bps
             {" · "}Slots {best.entry.contextSlot ?? "—"} / {best.exit.slot ?? "—"}</p>}
           {usdc && <p>{t(
@@ -134,8 +131,8 @@ export function ExitIntelligence({ market, quoteSymbol, snapshot, report, now, l
           {report.holders?.top40 != null && <p>{formatSource(report.holders.source)} · Top 40 {report.wrappedSol && "WSOL "}= 1–10 + 11–20 + 21–40 · {new Date(report.holders.updatedAt).toISOString().slice(0,16).replace("T", " ")} UTC</p>}
           {rpc?.flags.some(f => f.startsWith("TransferFee")) && <p className="text-amber-200">
             {t("Phí chuyển là cấu hình mint, có thể áp dụng từ kỳ sau.", "Transfer fee is a mint setting and may start in a future epoch.")}</p>}
-          <p>{t("Hai báo giá độc lập, trước phí mạng. 1 USDC ≈ $1. Không trừ phí chuyển lần hai. Quyền đóng băng hay hook cần kiểm tra riêng.",
-            "Independent quotes before network fees. 1 USDC ≈ $1. No extra fee deduction. Freeze authority or a hook warrants separate review.")}</p>
+          <p>{t("Chỉ lọc theo chi phí và trần TVL đã nhập (TVL không bảo đảm thanh khoản). Hai báo giá độc lập trước phí mạng.",
+            "Screens by cost and optional TVL cap only (pool TVL cannot guarantee an exit). Independent quotes before network fees.")}</p>
         </div>
       </details>
     </section>

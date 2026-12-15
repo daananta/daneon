@@ -2,8 +2,7 @@ import { projectionNotice, projectionReason } from "./execution-availability";
 import { buildGenUiMarketContext, evaluateGenUiApp, formatGenUiValue, type GenUiAppSpec } from "@/lib/genui-engine";
 import { describeLpReplay } from "@/lib/genui/replay-summary";
 import { isGoldRwaAsset } from "./assets";
-import { getLegPrimaryAsset } from "./assets";
-import { clampNum, mapLendingProtocol, modeledThreshold } from "./formula-helpers";
+import { clampNum, mapLendingProtocol } from "./formula-helpers";
 import type { BorrowLeg, ConditionalTriggerLeg, StrategyIR, StrategyLeg } from "./schema";
 import type { EconomicInvariantFinding, PrimaryAssetBinding } from "./types";
 
@@ -83,8 +82,8 @@ export function buildAstGroundedReplySummary(
     const savedStr = formatGenUiValue(Math.max(0, lossVal - hodlLoss), "usd");
     const lossVi = lossVal < -0.005 ? `lỗ ${formatGenUiValue(lossVal, "usd_signed")}` : `kết quả ${formatGenUiValue(lossVal, "usd_signed")}`;
     const text = isVi
-      ? `Mô phỏng 3 phương án không vay với ${formatGenUiValue(capUsd, "usd")} (${days} ngày), gói Cân bằng chia ${lpW}% LP ${primary.symbol} + ${goldW}% ${goldLabel} + ${usdcW}% USDC. Kỳ vọng đi ngang ${yldStr}; kịch bản sập ${crashPct}% ${lossVi}, giảm lỗ ${savedStr} so với giữ 100% Spot ${primary.symbol} (${formatGenUiValue(hodlLoss, "usd_signed")}). Kéo thanh trượt vốn, trần lỗ và tỷ lệ vàng để tối ưu lại tức thì.`
-      : `Modeled 3 unleveraged options for ${formatGenUiValue(capUsd, "usd")} (${days}d), with Balanced split at ${lpW}% ${primary.symbol} LP + ${goldW}% ${goldLabel} + ${usdcW}% USDC. Flat-market yield is ${yldStr}; at ${crashPct}% crash loss is ${formatGenUiValue(lossVal, "usd_signed")}, saving ${savedStr} vs holding 100% ${primary.symbol} Spot (${formatGenUiValue(hodlLoss, "usd_signed")}). Drag the capital, max-loss cap, and gold-shield sliders to re-optimize live.`;
+      ? `${formatGenUiValue(capUsd, "usd")} (${days} ngày, không đòn bẩy) · Cân bằng: ${lpW}% LP ${primary.symbol} + ${goldW}% ${goldLabel} + ${usdcW}% USDC.\nĐi ngang 0%: ${yldStr} · Sập ${crashPct}%: ${lossVi} (giảm lỗ ${savedStr} so với 100% Spot ${primary.symbol} ${formatGenUiValue(hodlLoss, "usd_signed")}).`
+      : `${formatGenUiValue(capUsd, "usd")} (${days}d, unleveraged) · Balanced: ${lpW}% ${primary.symbol} LP + ${goldW}% ${goldLabel} + ${usdcW}% USDC.\n0% flat: ${yldStr} · ${crashPct}% crash: ${formatGenUiValue(lossVal, "usd_signed")} (saving ${savedStr} vs 100% ${primary.symbol} Spot ${formatGenUiValue(hodlLoss, "usd_signed")}).`;
     return [text, notice].filter(Boolean).join("\n");
   }
 
@@ -111,8 +110,8 @@ export function buildAstGroundedReplySummary(
   const trigs = ir.legs.filter((l): l is ConditionalTriggerLeg => l.kind === "conditional-trigger");
   const trigNote = trigs.length > 0 ? ` (${trigs.slice(0, 2).map((tr) => formatTriggerBrief(tr, trigs.length === 1, baseEval.values, isVi)).join("; ")})` : "";
   const s1 = isVi
-    ? `Mô phỏng ${capDisplay} kỳ hạn ${days} ngày (${levLabel}): ${legParts.join(" + ") || primary.symbol}${trigNote}.`
-    : `Modeled a ${capDisplay} ${days}d strategy (${levLabel}): ${legParts.join(" + ") || primary.symbol}${trigNote}.`;
+    ? `${capDisplay} · ${days} ngày (${levLabel}): ${legParts.join(" + ") || primary.symbol}${trigNote}.`
+    : `${capDisplay} · ${days}d (${levLabel}): ${legParts.join(" + ") || primary.symbol}${trigNote}.`;
 
   const [basePnl, baseRoi] = [baseEval.computed.netPnlUsd ?? 0, baseEval.computed.netRoiPct ?? 0];
   const [crashPnl, crashRoi] = [crashEval.computed.netPnlUsd ?? 0, crashEval.computed.netRoiPct ?? 0];
@@ -121,28 +120,22 @@ export function buildAstGroundedReplySummary(
   const [hodlStr, diffStr] = [formatGenUiValue(crashHodl, "usd_signed"), formatGenUiValue(Math.abs(diffVsHodl), "usd")];
   const vsSpot = diffVsHodl > 0.5
     ? crashPnl < 0
-      ? (isVi ? `giảm lỗ ${diffStr} so với giữ 100% Spot ${primary.symbol} (${hodlStr})` : `saving ${diffStr} vs holding 100% ${primary.symbol} Spot (${hodlStr})`)
-      : (isVi ? `tốt hơn ${diffStr} so với giữ 100% Spot ${primary.symbol} (${hodlStr})` : `beating 100% ${primary.symbol} Spot (${hodlStr}) by ${diffStr}`)
+      ? (isVi ? `giảm lỗ ${diffStr} so với Spot ${primary.symbol} (${hodlStr})` : `saving ${diffStr} vs ${primary.symbol} Spot (${hodlStr})`)
+      : (isVi ? `tốt hơn ${diffStr} so với Spot ${primary.symbol} (${hodlStr})` : `beating ${primary.symbol} Spot (${hodlStr}) by ${diffStr}`)
     : diffVsHodl < -0.5
-      ? (isVi ? `lỗ thêm ${diffStr} so với giữ 100% Spot ${primary.symbol} (${hodlStr})` : `losing ${diffStr} more than 100% ${primary.symbol} Spot (${hodlStr})`)
-      : (isVi ? `tương đương giữ 100% Spot ${primary.symbol} (${hodlStr})` : `matching 100% ${primary.symbol} Spot (${hodlStr})`);
+      ? (isVi ? `lỗ thêm ${diffStr} so với Spot ${primary.symbol} (${hodlStr})` : `losing ${diffStr} more than ${primary.symbol} Spot (${hodlStr})`)
+      : (isVi ? `ngang Spot ${primary.symbol} (${hodlStr})` : `matching ${primary.symbol} Spot (${hodlStr})`);
   const econNote = economicFindings.length > 0
     ? (isVi ? ` Lưu ý kinh tế: ${economicFindings.slice(0, 2).map((f) => formatFindingBrief(f, true)).join("; ")}.` : ` Economic notice: ${economicFindings.slice(0, 2).map((f) => formatFindingBrief(f, false)).join("; ")}.`)
     : "";
   const s2 = isVi
-    ? `Đi ngang (0%): ${basePnl < -0.005 ? "kết quả ròng" : "lãi dự kiến"} ${formatGenUiValue(basePnl, "usd_signed")} (${formatGenUiValue(baseRoi, "pct_signed")}); kịch bản sập ${shockMin}%: ${formatGenUiValue(crashPnl, "usd_signed")} (${formatGenUiValue(crashRoi, "pct_signed")}), ${vsSpot}.${econNote}`
-    : `Flat market (0%): projected ${formatGenUiValue(basePnl, "usd_signed")} (${formatGenUiValue(baseRoi, "pct_signed")}); at ${shockMin}% crash: ${formatGenUiValue(crashPnl, "usd_signed")} (${formatGenUiValue(crashRoi, "pct_signed")}), ${vsSpot}.${econNote}`;
+    ? `0% đi ngang: ${formatGenUiValue(basePnl, "usd_signed")} (${formatGenUiValue(baseRoi, "pct_signed")}) · Sập ${shockMin}%: ${formatGenUiValue(crashPnl, "usd_signed")} (${formatGenUiValue(crashRoi, "pct_signed")}), ${vsSpot}.${econNote}`
+    : `0% flat: ${formatGenUiValue(basePnl, "usd_signed")} (${formatGenUiValue(baseRoi, "pct_signed")}) · ${shockMin}% crash: ${formatGenUiValue(crashPnl, "usd_signed")} (${formatGenUiValue(crashRoi, "pct_signed")}), ${vsSpot}.${econNote}`;
 
   const risk = borrows.length
-    ? (isVi ? "Giá giảm có thể dẫn đến thanh lý. Hãy kiểm tra ngưỡng và lãi suất giả định." : "Falling prices can trigger liquidation. Check the assumed threshold and rates.")
+    ? (isVi ? "Có rủi ro thanh lý khi giá giảm — xem Ngưỡng rủi ro." : "Downside liquidation risk — check Breaking Point.")
     : ir.mode === "token-audit"
-      ? (isVi ? "Báo giá mua chưa xác nhận được đường bán lại." : "A buy quote leaves the exit route unconfirmed.")
+      ? (isVi ? "Báo giá mua chưa xác nhận tuyến bán lại." : "Buy quote leaves exit route unconfirmed.")
       : "";
-  const assumptions = compiledSpec.inputs.filter(i => i.key.toLowerCase().includes("apr") || i.key.toLowerCase().includes("apy")).map(i => `${i.label} ${i.defaultValue}%`);
-  for (const b of borrows) {
-    const col = ir.legs.find(l => l.id === b.collateralLegId);
-    if (col) assumptions.push(`${isVi ? "Ngưỡng thanh lý" : "Liquidation threshold"} ${modeledThreshold(b, getLegPrimaryAsset(col))}%`);
-  }
-  const assumptionsNote = assumptions.length ? (isVi ? "Giả định · " : "Assumptions · ") + assumptions.join(" · ") : "";
-  return [s1, assumptionsNote, s2, risk, notice].filter(Boolean).join("\n");
+  return [s1, s2, risk, notice].filter(Boolean).join("\n");
 }

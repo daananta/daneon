@@ -205,10 +205,8 @@ function buildConciseVerdictHeadline(
 
 export interface VerdictChecklistCardProps {
   verdict: PreTradeVerdictSummary;
-  effectiveRiskAmountUsd: number;
-  hasValidOrderAmount: boolean;
-  stressDropPct?: number;
-  baseSymbol?: string;
+  roundTripChangePct?: number | null;
+  roundTripLoading?: boolean;
   isBuySide?: boolean;
   quoteSymbol?: string;
   liveImpactPct: number | null;
@@ -220,10 +218,8 @@ export interface VerdictChecklistCardProps {
 
 export function VerdictChecklistCard({
   verdict,
-  effectiveRiskAmountUsd,
-  hasValidOrderAmount,
-  stressDropPct = 15,
-  baseSymbol = "TOKEN",
+  roundTripChangePct = null,
+  roundTripLoading = false,
   isBuySide = true,
   quoteSymbol = "USDC",
   liveImpactPct,
@@ -239,47 +235,17 @@ export function VerdictChecklistCard({
   const unsafeChecks = verdict.checks.filter((c) => c.status !== "pass");
   const unsafeFailCount = unsafeChecks.filter((c) => c.status === "fail").length;
   const hasRiskWarnings = unsafeChecks.length > 0;
-  const resolvedStressDropPct =
-    typeof stressDropPct === "number" &&
-    Number.isFinite(stressDropPct) &&
-    stressDropPct > 0
-      ? stressDropPct
-      : 15;
-  const stressLossUsd =
-    hasValidOrderAmount &&
-    Number.isFinite(effectiveRiskAmountUsd) &&
-    effectiveRiskAmountUsd > 0
-      ? effectiveRiskAmountUsd * (resolvedStressDropPct / 100)
-      : 0;
-  const formattedStressLoss = !hasValidOrderAmount
-    ? "—"
-    : stressLossUsd === 0
-      ? "$0"
-      : stressLossUsd < 0.01
-        ? "<$0.01"
-        : stressLossUsd < 10
-          ? `-$${stressLossUsd.toFixed(2)}`
-          : `-$${Math.round(stressLossUsd).toLocaleString("en-US")}`;
-  const volatilityTierVi =
-    resolvedStressDropPct <= 1
-      ? `nhóm stablecoin (${baseSymbol}, biến động rất thấp)`
-      : resolvedStressDropPct <= 5
-        ? `nhóm vàng token hóa (${baseSymbol}, biến động thấp)`
-        : resolvedStressDropPct <= 10
-          ? `nhóm cổ phiếu RWA (${baseSymbol}, biến động trung bình)`
-          : resolvedStressDropPct <= 15
-            ? `nhóm tài sản lớn blue-chip (${baseSymbol})`
-            : `nhóm altcoin/biến động cao (${baseSymbol})`;
-  const volatilityTierEn =
-    resolvedStressDropPct <= 1
-      ? `stablecoin tier (${baseSymbol}, very low volatility)`
-      : resolvedStressDropPct <= 5
-        ? `tokenized gold tier (${baseSymbol}, low volatility)`
-        : resolvedStressDropPct <= 10
-          ? `RWA equity tier (${baseSymbol}, moderate volatility)`
-          : resolvedStressDropPct <= 15
-            ? `major blue-chip tier (${baseSymbol})`
-            : `high-volatility alt/meme tier (${baseSymbol})`;
+  const hasLiveRoundTrip =
+    typeof roundTripChangePct === "number" && Number.isFinite(roundTripChangePct);
+  const formattedRoundTrip = !hasLiveRoundTrip
+    ? roundTripLoading
+      ? "…"
+      : "—"
+    : `${roundTripChangePct > 0 ? "+" : ""}${
+        Math.abs(roundTripChangePct) > 0 && Math.abs(roundTripChangePct) < 0.05
+          ? roundTripChangePct.toFixed(3)
+          : roundTripChangePct.toFixed(2)
+      }%`;
 
   const isHighRisk = verdictTier === "danger" || unsafeFailCount > 0;
   const isSafeVerdict = rpcVerified && verdictTier === "safe" && !hasRiskWarnings;
@@ -385,44 +351,51 @@ export function VerdictChecklistCard({
         </div>
       </details>
 
-      {/* Inline 1-Row Risk Readout synced to Order Size & Live Jupiter Impact */}
+      {/* Inline 1-Row Live Execution Readout synced to Jupiter Buy + Sell-Back Quote */}
       <div className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
-        {!isBuySide && quoteSymbol === "USDC" ? (
+        {!isBuySide ? (
           <span className="text-[var(--ink-muted)]">
-            {t("Thoát về USDC:", "Exiting to USDC:")}{" "}
-            <span className="font-semibold text-up">
-              {t("Chốt tiền mặt", "Cash exit")}
-            </span>
+            {quoteSymbol === "USDC" ? (
+              <>
+                {t("Thoát về USDC:", "Exiting to USDC:")}{" "}
+                <span className="font-semibold text-up">
+                  {t("Chốt tiền mặt", "Cash exit")}
+                </span>
+              </>
+            ) : (
+              <>
+                {t("Bán về SOL:", "Exiting to SOL:")}{" "}
+                <span className="font-semibold text-zinc-200">
+                  {t("Thoát trực tiếp", "Direct exit")}
+                </span>
+              </>
+            )}
           </span>
         ) : (
           <UiTooltip
-            content={
-              hasValidOrderAmount
-                ? t(
-                    `Ước tính mức lỗ nếu ${baseSymbol} giảm ${resolvedStressDropPct}% với lệnh $${Math.round(effectiveRiskAmountUsd).toLocaleString("en-US")} — hiệu chuẩn theo ${volatilityTierVi}.`,
-                    `Estimated loss if ${baseSymbol} drops ${resolvedStressDropPct}% on a $${Math.round(effectiveRiskAmountUsd).toLocaleString("en-US")} order — calibrated for ${volatilityTierEn}.`,
-                  )
-                : t(
-                    `Nhập số tiền lệnh để ước tính mức lỗ khi ${baseSymbol} giảm ${resolvedStressDropPct}% (${volatilityTierVi}).`,
-                    `Enter an order amount to estimate -${resolvedStressDropPct}% downside loss (${volatilityTierEn}).`,
-                  )
-            }
+            content={t(
+              "Chi phí mua và bán lại ngay lập tức theo báo giá Jupiter thực tế (chưa gồm phí mạng).",
+              "Live Jupiter buy + immediate sell-back cost (excl. network fee).",
+            )}
             side="top"
           >
             <span
-              data-testid="verdict-stress-risk"
+              data-testid="verdict-roundtrip-cost"
               className="cursor-help text-[var(--ink-muted)]"
             >
-              {t(
-                `Nếu giảm ${resolvedStressDropPct}%:`,
-                `-${resolvedStressDropPct}% drop:`,
-              )}{" "}
+              {t("Thoát 2 chiều:", "Round-trip:")}{" "}
               <span
                 className={`font-semibold ${
-                  hasValidOrderAmount ? "text-down" : "text-zinc-400"
+                  !hasLiveRoundTrip
+                    ? "text-zinc-400"
+                    : roundTripChangePct <= -2
+                      ? "font-bold text-down"
+                      : roundTripChangePct <= -0.5
+                        ? "text-amber-300"
+                        : "text-up"
                 }`}
               >
-                {formattedStressLoss}
+                {formattedRoundTrip}
               </span>
             </span>
           </UiTooltip>

@@ -207,7 +207,6 @@ function SizeResults({ limit, setLimit, dismiss, ...props }: Controls & { dismis
         </div>
         <ExitIntelligence allowEstimate={allowEstimate} setAllowEstimate={setAllowEstimate}
           cap={cap} capBps={capBps} setCap={setCap} market={market} quoteSymbol={props.quoteSymbol} snapshot={current} report={report} now={now} limit={limitBps} />
-        <MarketEvidence market={market} report={report} />
         {wait > 0 && <p className="text-amber-300">{t("Đã chạm giới hạn báo giá.", "Quote rate limit reached.")}</p>}
         {current ? <>
           {current.timedOut && <p className="text-amber-300">{t("Một số báo giá quá hạn chờ.", "Some quotes timed out.")}</p>}
@@ -217,12 +216,10 @@ function SizeResults({ limit, setLimit, dismiss, ...props }: Controls & { dismis
             : expired ? t("Báo giá đã hết hạn. Hãy cập nhật.", "Quotes expired. Refresh to compare.")
             : t("Chưa lấy được báo giá.", "Quotes unavailable.")}
         </div>}
-        <footer className="space-y-1 text-[11px] leading-relaxed text-zinc-400 sm:text-xs">
-          <p><span className="text-zinc-200">Jupiter {current && new Date(current.startedAt).toISOString().slice(11, 19) + " UTC"}</span>
-            {" · "}{t("Báo giá mua rồi bán toàn bộ lượng nhận dự kiến. Tuyến có thể qua pool khác.",
-              "Each sale uses the full quoted buy output. Routes can use other pools. Network fees excluded.")}</p>
-          <p>{t("Ngưỡng chỉ để so sánh. Điền số tiền để đối chiếu với báo giá trên phiếu, không gửi lệnh.",
-            "Limits are advisory. Choosing a size checks the ticket quote without placing an order.")}</p>
+        <MarketEvidence market={market} report={report} />
+        <footer className="text-[11px] text-zinc-500">
+          <span className="text-zinc-300">Jupiter {current && new Date(current.startedAt).toISOString().slice(11, 19) + " UTC"}</span>
+          {" · "}{t("Trước phí mạng · Chỉ tham khảo, không đặt lệnh.", "Before network fees · Advisory only, no order placed.")}
         </footer>
       </div>
     </dialog>

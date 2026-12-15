@@ -61,31 +61,42 @@ export function MarketEvidence({ market, report, compact }: Props) {
     : partial ? t("Chỉ xác minh được một phần", "Partial market data")
     : t("Chưa có cảnh báo từ dữ liệu đã kiểm tra", "No alerts in observed data");
 
+  const compactMeta = [
+    provider(origin),
+    partial && !report.loading && t("Một phần", "Partial"),
+    exit && t("Xem tuyến bán", "Review exit"),
+  ].filter(Boolean).join(" · ");
+
   return (
     <section data-testid="market-evidence" className={`rounded-md border text-xs leading-relaxed ${lead
-      ? "border-amber-300/25 bg-amber-400/[0.055]" : "border-border bg-white/[0.02]"}`}>
+      ? "border-amber-300/25 bg-amber-400/[0.055]" : "border-border/70 bg-white/[0.015]"}`}>
       <button type="button" aria-expanded={open} onClick={() => setOpen(v => !v)} data-testid="market-toggle"
-        className={`flex w-full items-center gap-2 text-left ${compact ? "p-2" : "px-3 py-2.5 sm:px-4"}`}>
-        <Icon className={`size-4 shrink-0 ${lead ? "text-amber-300" : "text-zinc-400"}`} aria-hidden />
+        className={`flex w-full items-center gap-1.5 text-left ${compact ? (lead ? "p-2" : "px-2 py-1.5") : "px-3 py-2.5 sm:px-4"}`}>
+        <Icon className={`${compact && !lead ? "size-3.5" : "size-4"} shrink-0 ${lead ? "text-amber-300" : "text-zinc-500"}`} aria-hidden />
         <span className="min-w-0 flex-1">
-          <span className={`block font-medium ${lead ? "text-amber-200" : "text-zinc-300"} ${compact ? "text-[11px]" : "sm:text-sm"}`}>{title}</span>
-          {!compact && lead && <span className="text-zinc-400">
-            {lead.kind === "fading" ? t("So với trung bình mỗi giờ của 5 giờ trước.", "Compared with the hourly average of the prior five hours.")
-              : lead.kind === "flagged"
-                ? <>{provider(lead.source)} · {short(lead.pool)} · {stamp(lead.first)}–{stamp(lead.last)}</>
-                : t("Cảnh báo độc lập với ngưỡng chi phí.", "Market alerts are independent of the cost limit.")}
-            {partial && !report.loading && t(" Dữ liệu một phần.", " Partial coverage.")}
-          </span>}
-          {compact && <span className="block text-[11px] text-zinc-300">
-            {[provider(origin), partial && !report.loading && t("Một phần", "Partial"),
-              exit && t("Xem tuyến bán", "Review exit"),
-            ].filter(Boolean).join(" · ")}
-          </span>}
-          {compact && exit && report.common[0]?.kind === "top10" &&
-            <span className="block text-[11px] text-amber-200">{message(report.common[0], t)} · {provider(report.holders?.source)}</span>}
+          {compact && !lead ? (
+            <span className="flex items-center justify-between gap-1.5 text-[11px]">
+              <span className="truncate font-medium text-zinc-400">{title}</span>
+              {compactMeta && <span className="shrink-0 font-mono text-[10px] text-zinc-500">{compactMeta}</span>}
+            </span>
+          ) : (
+            <>
+              <span className={`block font-medium ${lead ? "text-amber-200" : "text-zinc-300"} ${compact ? "text-[11px]" : "sm:text-sm"}`}>{title}</span>
+              {!compact && lead && <span className="text-zinc-400">
+                {lead.kind === "fading" ? t("So với trung bình mỗi giờ của 5 giờ trước.", "Compared with the hourly average of the prior five hours.")
+                  : lead.kind === "flagged"
+                    ? <>{provider(lead.source)} · {short(lead.pool)} · {stamp(lead.first)}–{stamp(lead.last)}</>
+                    : t("Cảnh báo độc lập với ngưỡng chi phí.", "Market alerts are independent of the cost limit.")}
+                {partial && !report.loading && t(" Dữ liệu một phần.", " Partial coverage.")}
+              </span>}
+              {compact && compactMeta && <span className="block text-[11px] text-zinc-300">{compactMeta}</span>}
+              {compact && exit && report.common[0]?.kind === "top10" &&
+                <span className="block text-[11px] text-amber-200">{message(report.common[0], t)} · {provider(report.holders?.source)}</span>}
+            </>
+          )}
         </span>
         {!compact && <span className="hidden text-zinc-200 sm:inline">{open ? t("Thu gọn", "Collapse") : t("Xem dữ liệu", "View evidence")}</span>}
-        <ChevronDown className={`size-4 shrink-0 text-zinc-400 ${open ? "rotate-180" : ""}`} aria-hidden />
+        <ChevronDown className={`${compact && !lead ? "size-3.5" : "size-4"} shrink-0 text-zinc-400 ${open ? "rotate-180" : ""}`} aria-hidden />
       </button>
       {open && <div className={`space-y-3 border-t border-white/10 text-zinc-400 ${compact ? "p-2" : "p-3 sm:p-4"}`}>
         <Observations report={report} compact={compact} lead={lead} chartPoolScope={chartPoolScope} />

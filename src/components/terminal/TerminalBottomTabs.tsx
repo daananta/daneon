@@ -31,6 +31,7 @@ import {
 import { toast } from "sonner";
 import { CoinGeckoIcon } from "@/components/ui/CoinGeckoIcon";
 import { CoinIcon, unwrapCanonicalMint } from "@/components/ui/CoinIcon";
+import { MarketOverviewTab } from "./bottom-panel/MarketOverviewTab";
 import { PanelState } from "@/components/ui/PanelState";
 import { UiTooltip } from "@/components/ui/Tooltip";
 import {
@@ -89,6 +90,7 @@ export interface TerminalBottomTabsProps {
 type BottomTabKey =
   | "positions"
   | "transactions"
+  | "market"
   | "security"
   | "holders"
   | "pools";
@@ -1304,7 +1306,8 @@ export function TerminalBottomTabs({
   const tabs: Array<{
     key: BottomTabKey;
     label: string;
-    Icon: typeof ArrowLeftRight;
+    Icon?: typeof ArrowLeftRight;
+    useCoinGeckoIcon?: boolean;
     badge?: string;
     accentBadge?: boolean;
   }> = [
@@ -1323,6 +1326,11 @@ export function TerminalBottomTabs({
       label: t("Giao dịch", "Transactions"),
       Icon: ArrowLeftRight,
       badge: scopedTrades.length > 0 ? String(scopedTrades.length) : undefined,
+    },
+    {
+      key: "market",
+      label: t("Thị trường", "Market"),
+      useCoinGeckoIcon: true,
     },
     {
       key: "security",
@@ -1356,7 +1364,7 @@ export function TerminalBottomTabs({
   const isActiveTabLoading =
     activeTab === "security"
       ? scopedIntelLoading
-      : activeTab === "positions"
+      : activeTab === "positions" || activeTab === "market"
         ? false
         : poolDataLoading;
 
@@ -1386,6 +1394,27 @@ export function TerminalBottomTabs({
             >
               <span>{t("Danh mục", "Portfolio")}</span>
               <ArrowRight className="h-3 w-3" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    if (activeTab === "market") {
+      return (
+        <div className="flex shrink-0 items-center gap-2 text-[11px] text-zinc-400">
+          <span className="inline-flex items-center gap-1 font-mono text-[10.5px] text-zinc-400">
+            <CoinGeckoIcon size={12} />
+            <span>CoinGecko Pro</span>
+          </span>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={handleRefresh}
+              aria-label={t("Làm mới dữ liệu thị trường", "Refresh market overview")}
+              className="nodrag nopan inline-flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-surface-2 hover:text-zinc-100"
+            >
+              <RefreshCw className="h-3 w-3" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -1569,7 +1598,7 @@ export function TerminalBottomTabs({
           aria-label={t("Tab dữ liệu thị trường", "Market data tabs")}
           className="daneon-scroll flex min-w-0 flex-initial items-center gap-0.5 overflow-x-auto scroll-px-2"
         >
-          {tabs.map(({ key, label, Icon, badge, accentBadge }) => {
+          {tabs.map(({ key, label, Icon, useCoinGeckoIcon, badge, accentBadge }) => {
             const active = !collapsed && activeTab === key;
             return (
               <button
@@ -1598,7 +1627,14 @@ export function TerminalBottomTabs({
                     : "border-transparent text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
                 }`}
               >
-                <Icon className="hidden h-3.5 w-3.5 shrink-0 @[520px]:inline-block" aria-hidden="true" />
+                {useCoinGeckoIcon ? (
+                  <CoinGeckoIcon
+                    size={13}
+                    className="hidden shrink-0 @[520px]:inline-block"
+                  />
+                ) : Icon ? (
+                  <Icon className="hidden h-3.5 w-3.5 shrink-0 @[520px]:inline-block" aria-hidden="true" />
+                ) : null}
                 <span className="whitespace-nowrap">{label}</span>
                 {badge && (
                   <span
@@ -1626,9 +1662,9 @@ export function TerminalBottomTabs({
                 ? "@[960px]:flex"
                 : activeTab === "holders"
                   ? "@[1040px]:flex"
-                  : activeTab === "positions" || activeTab === "security"
-                    ? "@[680px]:flex"
-                    : "@[740px]:flex"
+                  : activeTab === "positions" || activeTab === "security" || activeTab === "market"
+                    ? "@[740px]:flex"
+                    : "@[780px]:flex"
             }`}
           >
             {renderInlineTabControls(true)}
@@ -2511,7 +2547,17 @@ export function TerminalBottomTabs({
           </div>
         )}
 
-        {/* TAB 3: SECURITY (PRE-TRADE ON-CHAIN SOLANA AUDIT) */}
+        {/* TAB 3: MARKET OVERVIEW (COINGECKO PRO ORDERFLOW, VALUATION & LINKS) */}
+        {activeTab === "market" && (
+          <MarketOverviewTab
+            baseSymbol={baseSymbol}
+            poolDetail={poolDetail}
+            coinOverview={coinOverview}
+            livePriceUsd={livePriceUsd}
+          />
+        )}
+
+        {/* TAB 4: SECURITY (PRE-TRADE ON-CHAIN SOLANA AUDIT) */}
         {activeTab === "security" && (
           <div className="flex h-full flex-col overflow-hidden">
             <div className="daneon-scroll min-h-0 flex-1 overflow-auto p-2">
