@@ -1279,6 +1279,7 @@ export function ExecutionPipelineRunner({
         amountUsd: resolvedMap[entry.step.id]?.amountUsd ?? entry.live.amountUsd,
         inputSymbol: entry.step.inputSymbol,
         outputSymbol: entry.step.outputSymbol,
+        ...(entry.step.feedsLpStepId ? { feedsLpStepId: entry.step.feedsLpStepId } : {}),
         rangePct: entry.live.rangePct ?? entry.step.rangePct,
       }));
 

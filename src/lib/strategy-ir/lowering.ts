@@ -307,7 +307,13 @@ export function lowerExecutionPlan(input: LowerExecutionPlanInput): LowerExecuti
     }
 
     replaceDepInStep(toStep, edge.from === WALLET_ROOT_NODE_ID ? undefined : edge.from, lastId);
-    if (toStep.fundingSource === "wallet") toStep.fundingSource = "prior-step";
+    if (
+      toStep.fundingSource === "wallet" ||
+      (toStep.fundingSource === "borrowed" &&
+        !(toStep.dependsOnStepIds ?? []).some((id) => stepById.get(id)?.action === "borrow"))
+    ) {
+      toStep.fundingSource = "prior-step";
+    }
     const flowAsset = stateByNode.get(lastId)?.asset ?? canonicalOnChainAsset(contract.requiredAsset);
 
     if (edge.kind === "conditional") {

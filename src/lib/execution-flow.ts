@@ -541,6 +541,8 @@ export interface ExecutionStepSpec {
   isExternalManualStep?: boolean;
   /** When set, this swap step prepares the base-token leg of a subsequent CLMM LP step (prevents capital double-counting). */
   feedsLpStepId?: string;
+  /** Explicit borrow step ID targeted by a conditional debt-repayment step. */
+  repayTargetStepId?: string;
   /** When true, this swap is funded from proceeds of an earlier sell step in the same pipeline. */
   fundedByPriorSell?: boolean;
   /** Explicit capital provenance for chained/leveraged multi-protocol steps. */
@@ -1221,6 +1223,14 @@ export function buildExecutionFlowFromGenUi(params: {
                       ? `Add ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"} LP`
                       : "Synced to parameters";
 
+      let repayTargetStepId = rawStep.repayTargetStepId;
+      if (!repayTargetStepId && actionKind === "kamino-repay" && spec.executionEdges?.length) {
+        const targets = spec.executionEdges
+          .filter((e) => e.kind === "repay-target" && e.from === rawStep.id)
+          .map((e) => e.to);
+        if (targets.length === 1) repayTargetStepId = targets[0];
+      }
+
       ssotSteps.push({
         id: rawStep.id,
         stepNumber: nextNum++,
@@ -1228,6 +1238,7 @@ export function buildExecutionFlowFromGenUi(params: {
         actionKind,
         ...(isExternalManualReserve ? { isExternalManualStep: true } : {}),
         ...(feedsLpStepId ? { feedsLpStepId } : {}),
+        ...(repayTargetStepId ? { repayTargetStepId } : {}),
         ...(rawStep.fundedByPriorSell ? { fundedByPriorSell: true } : {}),
         ...(rawStep.fundingSource ? { fundingSource: rawStep.fundingSource } : {}),
         ...(rawStep.dependsOnStepId ? { dependsOnStepId: rawStep.dependsOnStepId } : {}),

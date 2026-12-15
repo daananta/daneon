@@ -32,9 +32,18 @@ export function completeGraph(steps: GenUiExecutionStepSpec[], edges: GenUiExecu
   const ids = new Set(steps.map(s => s.id));
   return ids.size === steps.length && !ids.has("wallet_root") && steps.every(s =>
     (s.dependsOnStepIds?.length ?? 0) <= 6 &&
-    [s.dependsOnStepId, s.feedsLpStepId, ...s.dependsOnStepIds ?? []].every(id =>
+    [s.dependsOnStepId, s.feedsLpStepId, s.repayTargetStepId, ...s.dependsOnStepIds ?? []].every(id =>
       id === undefined || (ids.has(id) && id !== s.id))) &&
     edges.every(e => (e.from === "wallet_root" || ids.has(e.from)) && ids.has(e.to));
+}
+
+function isPlainRecord(raw: unknown): raw is Record<string, unknown> {
+  return !!raw && typeof raw === "object" && !Array.isArray(raw);
+}
+
+function hasValidStrategySource(source: unknown): source is NonNullable<GenUiAppSpec["strategySource"]> {
+  return isPlainRecord(source) && isPlainRecord(source.ir) && isPlainRecord(source.market) &&
+    Array.isArray(source.market.pools);
 }
 
 function marketFields(raw: unknown) {
@@ -47,20 +56,26 @@ function marketFields(raw: unknown) {
 /** Detect damaged snapshots, including a changed formula behind a step. This is not a signature.
  * Presentation labels and current slider positions are deliberately excluded. */
 export function executionBinding(spec: GenUiAppSpec) {
-  const market = spec.strategySource?.market;
-  return JSON.stringify([...(spec.walletExecution ? [spec.walletExecution.observedAt] : []),
-    spec.projectionOnly, spec.evaluatedSpotMint, spec.evaluatedSpotSymbol,
-    spec.evaluatedSpotPriceUsd, spec.swapTargetPoolAddress, spec.swapTargetSymbol,
-    spec.strategySource?.ir, marketFields(market?.primaryPool), market?.pools.map(marketFields),
-    spec.inputs.map(i => [i.key, i.kind, i.min, i.max, i.step, i.defaultValue]),
-    (spec.computed ?? []).map(c => [c.key, c.formula]),
-    (spec.executionSteps ?? []).map(s => [s.id, s.action, s.protocol, s.inputMint, s.secondaryInputMint,
+  const market = spec?.strategySource?.market;
+  const marketPools = Array.isArray(market?.pools) ? market.pools.map(marketFields) : undefined;
+  const inputs = Array.isArray(spec?.inputs) ? spec.inputs : [];
+  const computed = Array.isArray(spec?.computed) ? spec.computed : [];
+  const executionSteps = Array.isArray(spec?.executionSteps) ? spec.executionSteps : [];
+  const executionEdges = Array.isArray(spec?.executionEdges) ? spec.executionEdges : [];
+  return JSON.stringify([...(spec?.walletExecution ? [spec.walletExecution.observedAt] : []),
+    spec?.projectionOnly, spec?.evaluatedSpotMint, spec?.evaluatedSpotSymbol,
+    spec?.evaluatedSpotPriceUsd, spec?.swapTargetPoolAddress, spec?.swapTargetSymbol,
+    spec?.strategySource?.ir, marketFields(market?.primaryPool), marketPools,
+    inputs.map(i => [i.key, i.kind, i.min, i.max, i.step, i.defaultValue]),
+    computed.map(c => [c.key, c.formula]),
+    executionSteps.map(s => [s.id, s.action, s.protocol, s.inputMint, s.secondaryInputMint,
       s.outputMint, s.poolAddress, s.amountFormula, s.tokenAmountFormula, s.collateralAmountFormula,
       s.dependsOnStepId, s.dependsOnStepIds, s.fundingSource, s.conditionFormula, s.feedsLpStepId,
+      s.repayTargetStepId,
       s.inputSymbol, s.secondaryInputSymbol, s.outputSymbol, s.tokenAmountUnit, s.branchGroup,
       s.collateralSymbol, s.rangeLowFormula, s.rangeHighFormula, s.loopIterations,
       s.fundedByPriorSell, s.slippageBps, s.deepLinkUrl]),
-    (spec.executionEdges ?? []).map(e => [e.from, e.to, e.kind, e.amountFormula, e.sharePctFormula])]);
+    executionEdges.map(e => [e.from, e.to, e.kind, e.amountFormula, e.sharePctFormula])]);
 }
 
 /** A stored snapshot may support inspection even after its prices expire. */
@@ -87,13 +102,14 @@ export function matchesCapturedMarket(spec: GenUiAppSpec, pool: SolanaPool | nul
 
 /** Recheck at the point of use, including specs recovered from local storage. */
 export function projectionReason(spec: GenUiAppSpec, now = Date.now()): ProjectionReason | undefined {
+  if (!isPlainRecord(spec) || !Array.isArray(spec.inputs) || !Array.isArray(spec.widgets)) return "coverage";
   if (spec.projectionOnly) return spec.projectionOnly;
   if (spec.strategySource && spec.strategySource.planVersion !== 2) return "legacy";
-  const steps = spec.executionSteps ?? [];
-  const edges = spec.executionEdges ?? [];
+  const steps = Array.isArray(spec.executionSteps) ? spec.executionSteps : [];
+  const edges = Array.isArray(spec.executionEdges) ? spec.executionEdges : [];
   if (!completeGraph(steps, edges)) return "coverage";
   if (spec.walletExecution || steps.some(s => s.id.startsWith("step_rebal_")) ||
-      spec.widgets.some(w => w.type === "holdings-audit")) {
+      spec.widgets.some(w => w?.type === "holdings-audit")) {
     const snapshot = spec.walletExecution;
     if (!snapshot) return "legacy";
     if (!spec.mathAudit?.verified || snapshot.binding !== executionBinding(spec) || !steps.length) return "coverage";
@@ -101,6 +117,7 @@ export function projectionReason(spec: GenUiAppSpec, now = Date.now()): Projecti
   }
   if (spec.strategySource) {
     const source = spec.strategySource;
+    if (!hasValidStrategySource(source)) return "coverage";
     if (!spec.mathAudit?.verified || source.executionBinding !== executionBinding(spec)) return "coverage";
     if (!capturedMarket(spec)) return "identity";
     const pools = [source.market.primaryPool, ...source.market.pools].filter((p): p is SolanaPool =>

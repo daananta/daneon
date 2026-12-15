@@ -80,7 +80,7 @@ function References({ spec, pool, now }: Props) {
         {!deposits.length && <FeeReference pool={pool} now={now} />}
       </> : <p>{t("Chưa có thời điểm đọc pool khớp chiến lược.", "No timestamped pool match.")}</p>}
       {deposits.map(step => {
-        const reference = lpFeeReference(step, [pool, ...(market?.pools ?? [])]);
+        const reference = lpFeeReference(step, [pool, ...(Array.isArray(market?.pools) ? market.pools : [])]);
         if (!reference) return <p key={step.id} className="text-amber-300">LP · {step.protocol} · {t(
           "Chưa khớp pool để đối chiếu phí. Kiểm tra APR giả định.",
           "No matching fee reference. Check the assumed APR.")}</p>;

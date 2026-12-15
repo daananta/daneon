@@ -1007,9 +1007,9 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
 
   // Named Workspaces via /save & /load slash commands
   const handleSaveWorkspace = useCallback(
-    (name: string) => {
+    (name: string): boolean => {
       const cleanName = name.trim();
-      if (!cleanName) return;
+      if (!cleanName) return false;
       const curState = useWorkbenchStore.getState();
       const liveDock = dockHandleRef.current?.getLayoutJson() ?? null;
 
@@ -1034,11 +1034,21 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
         ),
       ];
 
-      setSavedWorkspaces(nextList);
+      const saved = setSavedWorkspaces(nextList);
+      if (!saved) {
+        toast.error(
+          t(
+            `Không thể lưu workspace "${cleanName}" do hết dung lượng bộ nhớ trình duyệt. Các bản lưu trước vẫn được giữ nguyên.`,
+            `Could not save workspace "${cleanName}": browser storage quota exceeded. Previous workspaces were preserved.`
+          )
+        );
+        return false;
+      }
       setActiveWorkspaceName(cleanName);
       toast.success(`${tk("workspaceSaved")}: ${cleanName}`);
+      return true;
     },
-    [setSavedWorkspaces, setActiveWorkspaceName, tk]
+    [setSavedWorkspaces, setActiveWorkspaceName, t, tk]
   );
 
   const handleLoadWorkspace = useCallback(
@@ -1083,7 +1093,13 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
       }
 
       if (cmd.kind === "save") {
-        handleSaveWorkspace(cmd.name);
+        const saved = handleSaveWorkspace(cmd.name);
+        if (!saved) {
+          return t(
+            `Không thể lưu workspace "${cmd.name}" do bộ nhớ trình duyệt đầy. Các bản lưu trước vẫn được giữ nguyên.`,
+            `Failed to save workspace "${cmd.name}": browser storage quota exceeded. Previous workspaces were preserved.`
+          );
+        }
         return t(
           `Đã lưu workspace "${cmd.name}".`,
           `Saved workspace "${cmd.name}".`

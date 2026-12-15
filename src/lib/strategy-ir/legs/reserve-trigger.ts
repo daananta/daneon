@@ -67,7 +67,12 @@ export function compileReserveLeg(
       inputSymbol: leg.asset,
       outputSymbol: leg.asset,
       amountFormula: budgetVar,
-      fundingSource: leg.funding.source === "wallet" ? "wallet" : "prior-step",
+      fundingSource:
+        leg.funding.source === "wallet"
+          ? "wallet"
+          : parentFrag?.kind === "borrow"
+            ? "borrowed"
+            : "prior-step",
       ...(parentStepId ? { dependsOnStepId: parentStepId, dependsOnStepIds: [parentStepId] } : {}),
       ...(mint ? { inputMint: mint, outputMint: mint } : {}),
       deepLinkUrl: "https://solscan.io/",
@@ -230,6 +235,7 @@ export function compileConditionalTriggerLeg(
       conditionFormula: condFormula,
       fundingSource: "prior-step",
       ...(srcStepId ? { dependsOnStepId: srcStepId, dependsOnStepIds: [srcStepId] } : {}),
+      ...(tgtStepId && tgtStepId !== srcStepId ? { repayTargetStepId: tgtStepId } : {}),
       ...(repayMint ? { inputMint: repayMint, outputMint: repayMint } : {}),
       deepLinkUrl: proto.deepLinkUrl,
     });

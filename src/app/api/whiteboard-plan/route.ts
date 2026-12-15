@@ -165,6 +165,7 @@ const ExecutionStepSpecSchema = z.object({
   actionKind: ExecutionStepActionKindSchema.optional(),
   isExternalManualStep: z.boolean().optional(),
   feedsLpStepId: z.string().max(64).optional(),
+  repayTargetStepId: z.string().max(64).optional(),
   fundedByPriorSell: z.boolean().optional(),
   fundingSource: ExecutionStepFundingSourceSchema.optional(),
   dependsOnStepId: z.string().max(64).optional(),

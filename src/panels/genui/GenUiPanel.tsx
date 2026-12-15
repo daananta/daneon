@@ -165,7 +165,11 @@ function buildFallbackRefreshPrompt(
 
 export function GenUiPanel(props: GenUiPanelProps) {
   const { t } = useLanguage();
-  if (!props.spec) {
+  if (
+    !props.spec ||
+    !Array.isArray(props.spec.inputs) ||
+    !Array.isArray(props.spec.widgets)
+  ) {
     return (
       <div role="status" className="flex h-full items-center justify-center p-4 text-center">
         {t("Không có dữ liệu mô phỏng cho tab này.", "Simulation unavailable for this tab.")}

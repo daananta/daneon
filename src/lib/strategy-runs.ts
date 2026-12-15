@@ -35,6 +35,7 @@ export interface StrategyStepExecutionRecord {
   amountUsd: number;
   inputSymbol: string;
   outputSymbol: string;
+  feedsLpStepId?: string;
   rangePct?: number;
   state: StrategyStepExecState;
   slot?: number | null;
@@ -127,6 +128,7 @@ export function buildInitialStrategyRun(params: {
       amountUsd: live?.amountUsd ?? step.amountUsd,
       inputSymbol: step.inputSymbol,
       outputSymbol: step.outputSymbol,
+      ...(step.feedsLpStepId ? { feedsLpStepId: step.feedsLpStepId } : {}),
       rangePct: live?.rangePct ?? step.rangePct,
       state: "pending",
       updatedAt: nowIso,
@@ -265,6 +267,7 @@ export interface StrategyStepSyncDescriptor {
   amountUsd: number;
   inputSymbol: string;
   outputSymbol: string;
+  feedsLpStepId?: string;
   rangePct?: number;
 }
 
@@ -383,6 +386,7 @@ export function applyStepUpdateToStrategyRun(
               titleEn: desc.titleEn,
               inputSymbol: desc.inputSymbol,
               outputSymbol: desc.outputSymbol,
+              ...(desc.feedsLpStepId ? { feedsLpStepId: desc.feedsLpStepId } : {}),
               ...(desc.rangePct !== undefined ? { rangePct: desc.rangePct } : {}),
             };
           }
@@ -395,6 +399,7 @@ export function applyStepUpdateToStrategyRun(
             amountUsd: Number(desc.amountUsd.toFixed(2)),
             inputSymbol: desc.inputSymbol,
             outputSymbol: desc.outputSymbol,
+            ...(desc.feedsLpStepId ? { feedsLpStepId: desc.feedsLpStepId } : {}),
             ...(desc.rangePct !== undefined ? { rangePct: desc.rangePct } : {}),
             state: "pending",
             updatedAt: nowIso,
@@ -459,6 +464,7 @@ export function resetStrategyRunSteps(
       amountUsd: s.amountUsd,
       inputSymbol: s.inputSymbol,
       outputSymbol: s.outputSymbol,
+      ...(s.feedsLpStepId ? { feedsLpStepId: s.feedsLpStepId } : {}),
       ...(s.rangePct !== undefined ? { rangePct: s.rangePct } : {}),
       state: "pending",
       updatedAt: nowIso,

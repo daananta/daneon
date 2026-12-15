@@ -15,23 +15,44 @@ function loanPrefix(runId: string, stepId: string) {
 
 function repay(book: DemoInventory, { step, run, amountUsd }: DemoOrder) {
   const { positions } = book.wallet;
-  const ids = [step.dependsOnStepId, ...(step.dependsOnStepIds ?? [])];
   const loans = Object.keys(positions).filter(k => k.startsWith(DEBT) && k.endsWith(":" + USDC_MINT));
-  const matches = run ? loans.filter(k => ids.some(id => id && k === DEBT + loanPrefix(run.id, id) + USDC_MINT)) : [];
-  // Persisted run steps may omit actionKind. A pending Kamino dependency
-  // without that field cannot safely be ruled out as the targeted borrow.
-  const targetsLoan = Boolean(run?.steps.some(s => {
-    if (!ids.includes(s.stepId)) return false;
-    const kind = "actionKind" in s ? s.actionKind : undefined;
-    return Boolean(s.demoReceipt?.debtKey) || kind === "kamino-borrow" || kind === "kamino-collateral" ||
-      (kind == null && s.protocol === "kamino" && s.state !== "executed");
-  }));
-  let key = matches.length === 1 ? matches[0] : undefined;
-  if (!matches.length && !targetsLoan) {
-    const runLoans = loans.filter(k => run?.steps.some(s => s.state === "executed" && s.demoReceipt?.debtKey === k));
-    if (runLoans.length === 1) key = runLoans[0];
-    else if (loans.length === 1) key = loans[0];
+  let key: string | undefined;
+
+  if (step.repayTargetStepId) {
+    if (run) {
+      const expected = DEBT + loanPrefix(run.id, step.repayTargetStepId) + USDC_MINT;
+      const target = run.steps.find(s => s.stepId === step.repayTargetStepId && s.state === "executed");
+      if (target?.demoReceipt?.debtKey === expected && loans.includes(expected)) {
+        key = expected;
+      }
+    }
+  } else if (run) {
+    const ids = [step.dependsOnStepId, ...(step.dependsOnStepIds ?? [])].filter((id): id is string => Boolean(id));
+    const matches = loans.filter(k => ids.some(id => {
+      const expected = DEBT + loanPrefix(run.id, id) + USDC_MINT;
+      return k === expected && run.steps.some(s => s.stepId === id && s.state === "executed" && s.demoReceipt?.debtKey === expected);
+    }));
+    // Persisted run steps may omit actionKind. A pending Kamino dependency
+    // without that field cannot safely be ruled out as the targeted borrow.
+    const targetsLoan = run.steps.some(s => {
+      if (!ids.includes(s.stepId)) return false;
+      const kind = "actionKind" in s ? s.actionKind : undefined;
+      return Boolean(s.demoReceipt?.debtKey) || kind === "kamino-borrow" || kind === "kamino-collateral" ||
+        (kind == null && s.protocol === "kamino" && s.state !== "executed");
+    });
+    if (matches.length === 1) {
+      key = matches[0];
+    } else if (!matches.length && !targetsLoan) {
+      const runPrefix = DEBT + encodeURIComponent(run.id) + ":";
+      const runLoans = loans.filter(k => k.startsWith(runPrefix) &&
+        run.steps.some(s => s.state === "executed" && s.demoReceipt?.debtKey === k));
+      if (runLoans.length === 1) key = runLoans[0];
+    }
+  } else {
+    const hasDeps = Boolean(step.dependsOnStepId || step.dependsOnStepIds?.length);
+    if (!hasDeps && loans.length === 1) key = loans[0];
   }
+
   if (!key) throw new LedgerError("Chưa xác định được một khoản nợ USDC cần trả.", "A single matching USDC loan is required.");
   const prefix = key.slice(DEBT.length, -USDC_MINT.length);
   const collateral = Object.keys(positions).filter(k => k.startsWith(COLLATERAL) &&

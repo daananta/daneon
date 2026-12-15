@@ -630,6 +630,7 @@ export const GenUiExecutionStepSpecSchema = z.object({
   rangeHighFormula: z.string().max(300).optional(),
   conditionFormula: z.string().max(300).optional(),
   feedsLpStepId: z.string().max(60).optional(),
+  repayTargetStepId: z.string().max(60).optional(),
   fundedByPriorSell: z.boolean().optional(),
   fundingSource: GenUiExecutionStepFundingSourceSchema.optional(),
   dependsOnStepId: z.string().max(60).optional(),
@@ -1426,6 +1427,7 @@ function normalizeExecutionStep(
   const conditionFormula =
     str(raw.conditionFormula ?? raw.enabledFormula).slice(0, 300) || undefined;
   const feedsLpStepId = str(raw.feedsLpStepId).slice(0, 60) || undefined;
+  const repayTargetStepId = str(raw.repayTargetStepId).slice(0, 60) || undefined;
   const fundedByPriorSell = raw.fundedByPriorSell === true ? true : undefined;
   const rawFunding = str(raw.fundingSource).toLowerCase();
   const fundingSource: GenUiExecutionStepFundingSource | undefined =
@@ -1529,6 +1531,7 @@ function normalizeExecutionStep(
     ...(rangeHighFormula ? { rangeHighFormula } : {}),
     ...(conditionFormula ? { conditionFormula } : {}),
     ...(feedsLpStepId ? { feedsLpStepId } : {}),
+    ...(repayTargetStepId ? { repayTargetStepId } : {}),
     ...(fundedByPriorSell ? { fundedByPriorSell } : {}),
     ...(fundingSource ? { fundingSource } : {}),
     ...(dependsOnStepId ? { dependsOnStepId } : {}),

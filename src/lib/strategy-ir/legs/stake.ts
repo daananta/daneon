@@ -99,7 +99,12 @@ export function compileStakeLeg(
             tokenAmountUnit: "SOL",
           }
         : {}),
-      fundingSource: leg.funding.source === "wallet" ? "wallet" : "prior-step",
+      fundingSource:
+        leg.funding.source === "wallet"
+          ? "wallet"
+          : parentFrag?.kind === "borrow"
+            ? "borrowed"
+            : "prior-step",
       ...(parentStepId ? { dependsOnStepId: parentStepId, dependsOnStepIds: [parentStepId] } : {}),
       ...(isLoopedCollateral ? { loopIterations } : {}),
       ...(inputMint ? { inputMint } : {}),

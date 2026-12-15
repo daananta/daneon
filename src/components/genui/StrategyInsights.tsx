@@ -33,7 +33,7 @@ const snapshot = z.object({
 
 function Anchor({ spec, market, priceEvidence, now }: Props & { now: number }) {
   const { t } = useLanguage();
-  const stored = snapshot.safeParse(spec.strategySource?.market.primaryPool).data;
+  const stored = snapshot.safeParse(spec.strategySource?.market?.primaryPool).data;
   const model = stored && stored.priceUsd === market.spotPrice && stored.baseMint === spec.evaluatedSpotMint &&
     (!spec.swapTargetPoolAddress || spec.swapTargetPoolAddress === stored.address) ? stored.observation : null;
   const read = priceEvidence ?? model;

@@ -19,7 +19,7 @@ export type DemoPlan = { id: string; identity: string; sizing: Sizing }[];
 
 function identity(s: ExecutionStepSpec) {
   return JSON.stringify([s.protocol, s.actionKind, s.inputMint, s.outputMint, s.secondaryInputMint,
-    s.poolAddress, s.fundingSource, s.dependsOnStepId, s.dependsOnStepIds, s.slippageBps]);
+    s.poolAddress, s.fundingSource, s.dependsOnStepId, s.dependsOnStepIds, s.repayTargetStepId, s.slippageBps]);
 }
 
 export function matchesDemoPlan(entries: readonly Entry[], plan: DemoPlan) {

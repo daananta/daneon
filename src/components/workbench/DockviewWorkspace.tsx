@@ -1,7 +1,16 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Component,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ErrorInfo,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import { refreshMarket } from "@/terminal/pool-snapshot";
 import { usePoolFull } from "@/components/terminal/usePoolFull";
@@ -227,6 +236,52 @@ class LocalizedDefaultTab extends DefaultTab {
       })
     );
   }
+}
+
+interface DockPanelErrorBoundaryProps {
+  title: string;
+  description: string;
+  children: ReactNode;
+}
+
+interface DockPanelErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class DockPanelErrorBoundary extends Component<
+  DockPanelErrorBoundaryProps,
+  DockPanelErrorBoundaryState
+> {
+  state: DockPanelErrorBoundaryState = { hasError: false, message: "" };
+
+  static getDerivedStateFromError(error: Error): DockPanelErrorBoundaryState {
+    return { hasError: true, message: error?.message || "" };
+  }
+
+  componentDidCatch(_error: Error, _info: ErrorInfo): void {
+    void _error;
+    void _info;
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex h-full w-full items-center justify-center bg-surface-1 p-4">
+          <PanelState
+            status="error"
+            title={this.props.title}
+            description={this.state.message || this.props.description}
+          />
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function DockPanelContentHost({ render }: { render: () => ReactNode }) {
+  return <>{render()}</>;
 }
 
 export interface DockviewWorkspaceHandle {
@@ -2346,7 +2401,20 @@ export function DockviewWorkspace({
         className="dockview-theme-daneon h-full w-full"
       />
       {portalPanels.map((entry) =>
-        createPortal(renderPanelContent(entry), entry.element, entry.id)
+        createPortal(
+          <DockPanelErrorBoundary
+            key={entry.id}
+            title={t("Không thể hiển thị tab này", "Unable to render this tab")}
+            description={t(
+              "Dữ liệu tab bị hỏng hoặc không đầy đủ. Các tab khác vẫn hoạt động bình thường.",
+              "This tab's snapshot is damaged or incomplete. Other tabs remain unaffected."
+            )}
+          >
+            <DockPanelContentHost render={() => renderPanelContent(entry)} />
+          </DockPanelErrorBoundary>,
+          entry.element,
+          entry.id
+        )
       )}
       {headerActionHosts
         .filter((host) => !utilityGroupIds.has(host.groupId))

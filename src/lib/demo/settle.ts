@@ -68,12 +68,20 @@ function fundingParents(step: ExecutionStepSpec) {
   return new Set([step.dependsOnStepId, ...(step.dependsOnStepIds ?? [])].filter(Boolean));
 }
 
+function isLoanReceipt(receipt?: DemoReceipt) {
+  return Boolean(receipt?.debtKey || receipt?.changes.some(c => c.account === "debt" && c.quantity > 0));
+}
+
 function remainingLoanCredit(order: DemoOrder, parents = fundingParents(order.step)) {
   const { step, run } = order;
-  if (step.fundingSource !== "borrowed" && step.fundingSource !== "lp-prep") return;
-  const sources = run?.steps.filter(s => s.state === "executed" && (!parents.size || parents.has(s.stepId)) &&
-    s.demoReceipt?.changes.some(c => c.account === "debt" && c.quantity > 0)) ?? [];
-  if (step.fundingSource === "lp-prep" && (!parents.size || !sources.length)) return;
+  const parentLoans = run?.steps.filter(s => s.state === "executed" && parents.has(s.stepId) &&
+    isLoanReceipt(s.demoReceipt)) ?? [];
+  const explicitBorrow = step.fundingSource === "borrowed";
+  const inferredBorrow = step.actionKind !== "kamino-repay" && parentLoans.length > 0;
+  if (!explicitBorrow && !inferredBorrow) return;
+  const sources = parents.size
+    ? parentLoans
+    : (run?.steps.filter(s => s.state === "executed" && isLoanReceipt(s.demoReceipt)) ?? []);
   const source = sources.length === 1 ? sources[0] : undefined;
   const debtKey = source?.demoReceipt?.debtKey;
   const outstanding = debtKey && order.wallet.positions[debtKey];
@@ -144,6 +152,7 @@ function settleSwap(order: DemoOrder, evidence: ReturnType<typeof tradeEvidence>
   if (typeof input !== "number" || typeof output !== "number" || !inputMint || !outputMint ||
       inputMint !== sim.inputMint || outputMint !== sim.outputMint || (tokenQty !== undefined && tokenQty !== input)) throw mismatch;
   const held = wallet.positions[inputMint];
+  const existingOut = outputMint === USDC_MINT ? undefined : wallet.positions[outputMint];
   if (input > (inputMint === USDC_MINT ? wallet.usdcBalance : held?.amount ?? 0)) {
     throw new LedgerError("Ví Demo không đủ " + step.inputSymbol + ".", "Insufficient Demo " + step.inputSymbol + ".");
   }
@@ -151,6 +160,9 @@ function settleSwap(order: DemoOrder, evidence: ReturnType<typeof tradeEvidence>
   if (step.protocol === "jito") {
     const unstake = step.actionKind === "unstake";
     if (inputMint !== (unstake ? JITOSOL_MINT : SOL_MINT) || outputMint !== (unstake ? SOL_MINT : JITOSOL_MINT)) throw mismatch;
+    if ((held && held.decimals !== 9) || (existingOut && existingOut.decimals !== 9)) {
+      throw new LedgerError("Sai đơn vị token đích.", "Destination token precision mismatch.");
+    }
     requireQuantity(input, 9);
     requireQuantity(output, 9);
     fill = executePaperAssetSwap(wallet, {
@@ -163,6 +175,9 @@ function settleSwap(order: DemoOrder, evidence: ReturnType<typeof tradeEvidence>
     const isTokenToToken = inputMint !== USDC_MINT && outputMint !== USDC_MINT;
     const verified = verifiedDemoSwap(sim, { inputMint, outputMint, sell, tokenQty, amountUsd });
     if (!verified || ((sell || isTokenToToken) && held?.decimals !== verified.inputDecimals)) throw mismatch;
+    if (existingOut && existingOut.decimals !== verified.outputDecimals) {
+      throw new LedgerError("Sai đơn vị token đích.", "Destination token precision mismatch.");
+    }
     if (isTokenToToken) {
       requireQuantity(input, verified.inputDecimals);
       requireQuantity(output, verified.outputDecimals);
@@ -222,7 +237,7 @@ function transition(order: DemoOrder): DemoSettlement | { ok: false; vi: string;
       receipt.model = "principal-only";
     } else {
       const loan = step.actionKind === "lp-deposit" ? remainingLoanCredit(order) : undefined;
-      const maxUsdcAvailable = loan ? Math.min(wallet.usdcBalance, loan.credit.toNumber()) : wallet.usdcBalance;
+      const maxUsdcAvailable = loan ? Math.max(0, Math.min(wallet.usdcBalance, loan.credit.toNumber())) : wallet.usdcBalance;
       const deposit = settleLiquidity(book, order, maxUsdcAvailable);
       receipt.lpScale = deposit.scale;
       bookedUsd = deposit.bookedUsd;

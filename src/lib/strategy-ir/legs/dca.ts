@@ -181,7 +181,12 @@ export function compileDcaLeg(
       outputSymbol: leg.asset,
       amountFormula: `${budgetVar} * ${wFrac}`,
       ...(!isImmediate ? { conditionFormula: `shockPct <= ${tr.triggerDropPct}` } : {}),
-      fundingSource: leg.funding.source === "wallet" ? "wallet" : "prior-step",
+      fundingSource:
+        leg.funding.source === "wallet"
+          ? "wallet"
+          : parentFrag?.kind === "borrow"
+            ? "borrowed"
+            : "prior-step",
       ...(parentStepId ? { dependsOnStepId: parentStepId, dependsOnStepIds: [parentStepId] } : {}),
       ...(assetMint ? { outputMint: assetMint } : {}),
       ...(assetPool?.address ? { poolAddress: assetPool.address } : {}),

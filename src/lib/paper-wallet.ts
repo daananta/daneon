@@ -136,9 +136,20 @@ function roundUsd(value: number): number {
   return Number.isFinite(value) ? Number(value.toFixed(6)) : 0;
 }
 
-function mintPrecision(mint: string, supplied?: number, position?: PaperPosition): number {
-  return KNOWN_MINT_DECIMALS[mint] ?? position?.decimals ??
-    (typeof supplied === "number" && Number.isInteger(supplied) && supplied >= 0 && supplied <= 18 ? supplied : 6);
+function isValidDecimals(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 18;
+}
+
+function resolveOutputDecimals(mint: string, supplied?: number, position?: PaperPosition): number | null {
+  const known = KNOWN_MINT_DECIMALS[mint];
+  if (supplied !== undefined) {
+    if (!isValidDecimals(supplied)) return null;
+    if (known !== undefined && supplied !== known) return null;
+    if (position && position.decimals !== supplied) return null;
+    return supplied;
+  }
+  if (known !== undefined && position && position.decimals !== known) return null;
+  return known ?? position?.decimals ?? 6;
 }
 
 function roundQty(value: Decimal.Value, decimals: number): number {
@@ -457,7 +468,14 @@ export function executePaperBuy(
   }
   const spendScale = params.usdcSpent > 0 ? actualSpent / params.usdcSpent : 1;
   const existing = state.positions[mint];
-  const resolvedDecimals = mintPrecision(mint, params.decimals, existing);
+  const resolvedDecimals = resolveOutputDecimals(mint, params.decimals, existing);
+  if (resolvedDecimals === null) {
+    return {
+      ok: false,
+      error: "Destination token precision mismatch",
+      state,
+    };
+  }
   const tokenQty = roundQty(new Decimal(params.tokenReceived).times(spendScale), resolvedDecimals);
   if (tokenQty <= 0) {
     return {
@@ -677,7 +695,14 @@ export function executePaperAssetSwap(
   if (actualIn <= 0) return { ok: false, error: "Swap amount below mint precision", state };
   const scale = params.fromAmount > 0 ? actualIn / params.fromAmount : 1;
   const existingOut = state.positions[toMint];
-  const resolvedToDecimals = mintPrecision(toMint, params.toDecimals, existingOut);
+  const resolvedToDecimals = resolveOutputDecimals(toMint, params.toDecimals, existingOut);
+  if (resolvedToDecimals === null) {
+    return {
+      ok: false,
+      error: "Destination token precision mismatch",
+      state,
+    };
+  }
   const actualOut = roundQty(new Decimal(params.toAmount).times(scale), resolvedToDecimals);
   if (actualOut <= 0) {
     return {

@@ -50,29 +50,71 @@ export function settleLiquidity(book: DemoInventory, order: DemoOrder, maxUsdcAv
 
   // A linked prep swap can settle below the modeled leg. Reduce BOTH legs
   // together and leave the excess in cash/spot. Never dip into an unrelated lot.
-  const ids = new Set([step.dependsOnStepId, ...step.dependsOnStepIds ?? []]);
-  const prep = run?.steps.find(s => ids.has(s.stepId) && s.protocol === "jupiter" && s.state === "executed");
+  const ids = new Set([step.dependsOnStepId, ...step.dependsOnStepIds ?? []].filter((id): id is string => Boolean(id)));
+  const hasExplicitPrep = Boolean(run?.steps.some(s => s.feedsLpStepId === step.id));
+  const jupiterParents = run?.steps.filter(s => ids.has(s.stepId) && s.protocol === "jupiter" && s.state === "executed") ?? [];
+  const prep = hasExplicitPrep
+    ? (() => {
+        const tagged = jupiterParents.filter(s => s.feedsLpStepId === step.id);
+        return tagged.length === 1 ? tagged[0] : undefined;
+      })()
+    : jupiterParents.find(s => s.stepId === step.dependsOnStepId) ??
+      (jupiterParents.length === 1 ? jupiterParents[0] : undefined);
   const received = prep?.demoReceipt?.changes.find(c => c.account === "wallet" && c.quantity > 0);
+  const remainingParentReceipt = (asset: string): Decimal | null => {
+    if (!run || !ids.size) return null;
+    const sources = run.steps.filter(s => ids.has(s.stepId) && s.state === "executed" &&
+      s.demoReceipt?.changes.some(c => c.account === "wallet" && c.mint === asset && c.quantity > 0));
+    if (!sources.length) return null;
+    if (sources.length !== 1) {
+      throw new LedgerError("Chưa có đủ biên nhận đúng tài sản của bước trước.", "Missing or exhausted funding receipt.");
+    }
+    const parent = sources[0];
+    const credit = parent.demoReceipt!.changes.find(c => c.account === "wallet" && c.mint === asset && c.quantity > 0)!;
+    let left = new Decimal(credit.quantity);
+    for (const record of run.steps) {
+      if (record.state !== "executed") continue;
+      for (const spent of record.demoReceipt?.consumed ?? []) {
+        if (spent.stepId === parent.stepId && spent.mint === asset) left = left.minus(spent.quantity);
+      }
+    }
+    return left;
+  };
+
   let scale = new Decimal(1);
+  let baseCap: Decimal | null = null;
+  let quoteCap: Decimal | null = null;
   if (received) {
     const needed = received.mint === mint ? split.baseTokenAmount : received.mint === USDC_MINT ? split.quoteUsdAmount : 0;
     if (!needed) throw new LedgerError("Token chuẩn bị sai cặp LP.", "Prep output does not match the LP pair.");
-    const baseHeld = positions[mint].amount;
-    const usdcCap = maxUsdcAvailable ?? book.wallet.usdcBalance;
+    const baseReceiptLeft = remainingParentReceipt(mint);
+    const quoteReceiptLeft = remainingParentReceipt(USDC_MINT);
+    const baseHeld = new Decimal(positions[mint].amount);
+    const usdcCap = new Decimal(maxUsdcAvailable ?? book.wallet.usdcBalance);
+    baseCap = baseReceiptLeft ? Decimal.min(baseHeld, baseReceiptLeft) : baseHeld;
+    quoteCap = quoteReceiptLeft ? Decimal.min(usdcCap, quoteReceiptLeft) : usdcCap;
     scale = Decimal.min(
       scale,
-      new Decimal(received.quantity).div(needed),
-      new Decimal(baseHeld).div(split.baseTokenAmount),
-      new Decimal(usdcCap).div(split.quoteUsdAmount),
+      baseCap.div(split.baseTokenAmount),
+      quoteCap.div(split.quoteUsdAmount),
     );
   }
+  if (scale.lte(0)) {
+    throw new LedgerError("Không đủ tài sản để nạp cả hai phần LP.", "Insufficient funds for both LP legs.");
+  }
   const quantity = (n: number, places: number) => scale.times(n).toDecimalPlaces(places, Decimal.ROUND_DOWN).toNumber();
-  const available = (asset: string, requested: number, places: number) =>
-    received?.mint === asset ? Math.min(quantity(requested, places), received.quantity) : quantity(requested, places);
-  const baseQty = available(mint, split.baseTokenAmount, decimals);
-  const quoteQty = available(USDC_MINT, split.quoteUsdAmount, 6);
-  const bookedUsd = quantity(amountUsd, 6);
-  if (scale.lte(0) || baseQty <= 0 || quoteQty <= 0 || bookedUsd <= 0) {
+  const baseQty = baseCap
+    ? Math.min(quantity(split.baseTokenAmount, decimals), baseCap.toDecimalPlaces(decimals, Decimal.ROUND_DOWN).toNumber())
+    : quantity(split.baseTokenAmount, decimals);
+  const quoteQty = quoteCap
+    ? Math.min(quantity(split.quoteUsdAmount, 6), quoteCap.toDecimalPlaces(6, Decimal.ROUND_DOWN).toNumber())
+    : quantity(split.quoteUsdAmount, 6);
+  const baseSplitUsd = new Decimal(amountUsd).minus(split.quoteUsdAmount);
+  const baseBookedUsd = new Decimal(baseQty).eq(split.baseTokenAmount)
+    ? baseSplitUsd
+    : new Decimal(baseQty).times(baseSplitUsd).div(split.baseTokenAmount);
+  const bookedUsd = baseBookedUsd.plus(quoteQty).toDecimalPlaces(6, Decimal.ROUND_DOWN).toNumber();
+  if (baseQty <= 0 || quoteQty <= 0 || bookedUsd <= 0) {
     throw new LedgerError("Không đủ tài sản để nạp cả hai phần LP.", "Insufficient funds for both LP legs.");
   }
   requireQuantity(bookedUsd, 6);
