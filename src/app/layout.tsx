@@ -27,11 +27,20 @@ export const metadata: Metadata = {
     title: APP_TITLE,
     description: APP_DESCRIPTION,
     siteName: "DaNeon",
+    images: [
+      {
+        url: "/brand/daneon-og.png",
+        width: 1200,
+        height: 630,
+        alt: "DaNeon — Check the exit before you buy",
+      },
+    ],
   },
   twitter: {
     card: "summary_large_image",
     title: APP_TITLE,
     description: APP_DESCRIPTION,
+    images: ["/brand/daneon-og.png"],
   },
 };
 

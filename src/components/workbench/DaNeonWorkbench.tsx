@@ -69,6 +69,7 @@ import {
   getNodeDimensions,
 } from "@/whiteboard/layout";
 import { PanelState } from "@/components/ui/PanelState";
+import { DaNeonLogoMark } from "@/components/ui/DaNeonLogo";
 import { UiTooltip } from "@/components/ui/Tooltip";
 import { CoinPickerDropdown } from "./CoinPickerDropdown";
 import {
@@ -1984,8 +1985,9 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
       <header className="relative z-[100] flex h-11 shrink-0 items-center justify-between gap-2 max-md:h-auto max-md:flex-wrap max-md:gap-1.5 max-md:py-1.5 border-b border-border bg-surface-1 px-2.5 min-[1280px]:gap-3 min-[1280px]:px-3">
         {/* Zone 1 (Left): Brand + Coin Picker (⌘K) + Primary Navigation (Swap | Portfolio) */}
         <div className="flex min-w-0 shrink-0 items-center gap-2 max-md:w-full max-md:justify-between max-md:gap-1 min-[1280px]:gap-2.5">
-          <span className="shrink-0 text-[14px] font-bold tracking-tight text-zinc-50 max-md:hidden">
-            DaNeon
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-[14px] font-bold tracking-tight text-zinc-50 max-md:hidden">
+            <DaNeonLogoMark className="h-[18px] w-[18px] shrink-0" />
+            <span>DaNeon</span>
           </span>
 
           <CoinPickerDropdown
