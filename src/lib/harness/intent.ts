@@ -20,7 +20,10 @@ const negative = "\\b(?:no|never|without|avoid|skip|exclude|refuse|chua|not|don'
 export const denied = (text: string, word: string) => new RegExp(negative + "(?:" + word + ")\\b").test(text);
 const debt = "vay|borrowing|borrow|loans?|debt|leverage[d]?|don bay|loops?|margin|ltv";
 const pool = "lp|clmm|liquidity providing|provide liquidity|cung cap thanh khoan";
-export const protocols = ["jito", "marinade", "blazestake", "kamino", "marginfi", "drift", "orca", "raydium", "meteora"] as const;
+export const lpVenues = ["orca", "raydium", "meteora"] as const;
+export type LpVenue = (typeof lpVenues)[number];
+export const isLpVenue = (v: string): v is LpVenue => (lpVenues as readonly string[]).includes(v);
+export const protocols = ["jito", "marinade", "blazestake", "kamino", "marginfi", "drift", ...lpVenues] as const;
 
 /** A dollar loss ceiling, percentage, or active chart isn't a funding source. */
 function money(prompt: string, vi: boolean) {
@@ -166,6 +169,93 @@ function readPeriod(text: string, replay: boolean) {
   return { days, ambiguousPeriod };
 }
 
+const SHOCK_STOP_WORDS = new Set([
+  "BY", "TO", "AT", "OF", "FOR", "ON", "CUA", "PRICE", "GIA", "XUONG", "VE", "THANH", "LA", "O",
+  "MUC", "TOI", "AND", "VA", "THE", "SET", "CHANGE", "DOI", "CHINH", "DAT", "RESET", "ADJUST",
+  "SOLANA", "SHOCK", "SOC", "LTV", "APR", "APY", "RANGE", "BAND", "RESERVE", "HORIZON", "DAYS",
+  "NGAY", "IF", "NEU", "SU", "DOWN", "UP", "DROP", "DROPS", "FALL", "FALLS", "RISE", "RISES",
+  "GIAM", "TANG", "LEN", "WITH", "INTO", "FROM", "THIS", "THAT", "MY", "IT", "BY",
+]);
+
+function readShock(text: string): { shockPct?: number; shockAsset?: string; ambiguousShock?: boolean } {
+  // Never confuse DCA tranches, conditional repay/SL/TP triggers with a shock slider directive.
+  if (/\b(?:dca|tranche|repay|tra no|trigger|kich hoat|stop[ -]?loss|take[ -]?profit|cat lo|chot loi)\b/.test(text)) {
+    return {};
+  }
+  const patterns: Array<{
+    re: RegExp;
+    assetGroup: number;
+    downGroup: number;
+    upGroup: number;
+    signGroup: number;
+    valGroup: number;
+    requireAsset?: boolean;
+  }> = [
+    // Asset before shock keyword: "SOL price shock to -25%", "SOL shock -25%"
+    {
+      re: /(?<![\w$])\$?([a-z][a-z0-9_]{1,19})\s+(?:price\s+)?(?:shock|s[ou]c(?:\s+gia)?|bien dong gia)(?:\s+(?:(down|drops?|falls?|giam|xuong)|(up|rises?|tang|len)))?(?:\s+(?:by|to|at|of|xuong|ve|thanh|la|o muc|muc|toi))?\s*[:=]?\s*([+-]?)(\d+(?:[.,]\d+)?)\s*%/g,
+      assetGroup: 1,
+      downGroup: 2,
+      upGroup: 3,
+      signGroup: 4,
+      valGroup: 5,
+    },
+    // Shock keyword before optional asset: "shock SOL by -25%", "set shock to -25%", "soc gia SOL -25%"
+    {
+      re: /\b(?:(?:price\s+)?shock|s[ou]c(?:\s+gia)?|bien dong gia)(?:\s+(?:for|of|on|cua))?(?:\s+\$?([a-z][a-z0-9_]{1,19}))?(?:\s+(?:price|gia))?(?:\s+(?:(down|drops?|falls?|giam|xuong)|(up|rises?|tang|len)))?(?:\s+(?:by|to|at|of|xuong|ve|thanh|la|o muc|muc|toi))?\s*[:=]?\s*([+-]?)(\d+(?:[.,]\d+)?)\s*%/g,
+      assetGroup: 1,
+      downGroup: 2,
+      upGroup: 3,
+      signGroup: 4,
+      valGroup: 5,
+    },
+    // Explicit directional asset price move: "gia SOL giam 25%", "SOL drops 25%", "SOL rises 20%"
+    {
+      re: /(?:(?:\bgia\s+|\bprice of\s+))?\$?([a-z][a-z0-9_]{1,19})\s+(?:(drops?|falls?|crashes?|declines?|giam|sap)|(rises?|gains?|pumps?|tang))(?:\s+(?:by|to|of|xuong|len))?\s*([+-]?)(\d+(?:[.,]\d+)?)\s*%/g,
+      assetGroup: 1,
+      downGroup: 2,
+      upGroup: 3,
+      signGroup: 4,
+      valGroup: 5,
+      requireAsset: true,
+    },
+  ];
+  const found: Array<{ pct: number; asset?: string }> = [];
+  const seenSpans: Array<[number, number]> = [];
+  for (const p of patterns) {
+    for (const m of text.matchAll(p.re)) {
+      const start = m.index ?? 0;
+      const end = start + m[0].length;
+      if (seenSpans.some(([s, e]) => start < e && end > s)) continue;
+      const rawAsset = m[p.assetGroup]?.toUpperCase();
+      const cleanedAsset = rawAsset && !SHOCK_STOP_WORDS.has(rawAsset) && !skip.has(rawAsset)
+        ? normalizeAssetSymbol(rawAsset)
+        : undefined;
+      if (p.requireAsset && !cleanedAsset) continue;
+      const hasDown = Boolean(m[p.downGroup]);
+      const hasUp = Boolean(m[p.upGroup]);
+      const rawSign = m[p.signGroup] ?? "";
+      const mag = Number(m[p.valGroup].replace(",", "."));
+      if (!Number.isFinite(mag)) continue;
+      if ((hasDown && rawSign === "+") || (hasUp && rawSign === "-")) {
+        return { ambiguousShock: true };
+      }
+      let pct: number;
+      if (rawSign === "-") pct = -mag;
+      else if (rawSign === "+") pct = mag;
+      else if (hasDown) pct = -mag;
+      else if (hasUp) pct = mag;
+      else if (mag === 0) pct = 0;
+      else return { ambiguousShock: true };
+      seenSpans.push([start, end]);
+      found.push({ pct: Object.is(pct, -0) ? 0 : pct, asset: cleanedAsset });
+    }
+  }
+  if (found.length > 1) return { ambiguousShock: true };
+  if (found.length === 1) return { shockPct: found[0].pct, shockAsset: found[0].asset };
+  return {};
+}
+
 export function readIntent(prompt: string, locale: "vi" | "en") {
   const text = fold(prompt.replace(/mùa/gi, "season").replace(/đừng/gi, "never").replaceAll("−", "-"));
   const terms = money(text, locale === "vi" || /\p{M}/u.test(prompt.normalize("NFD")));
@@ -174,9 +264,11 @@ export function readIntent(prompt: string, locale: "vi" | "en") {
     ?? /\b(?:crash|drop|giam|sap)(?:es|s)?(?: by| of)?\s*[-+]?\s*(\d+(?:[.,]\d+)?)\s*%/.exec(text);
   const crashShockPct = crash ? -Number(crash[1].replace(",", ".")) : undefined;
   if (crashShockPct !== undefined && (!Number.isInteger(crashShockPct) || crashShockPct < -95 || crashShockPct > -5)) terms.invalid = true;
+  const shockInfo = terms.loss === undefined ? readShock(text) : {};
   const noBorrow = denied(text, debt) || /\b(?:unleveraged|supply only|debt[- ]free|zero leverage|0%? ltv)\b/.test(text);
   const noLp = denied(text, pool + "|(?:orca|raydium|meteora) (?:lp|clmm)");
   const banned = protocols.filter(p => denied(text, "(?:(?:" + debt + "|" + pool + "|stake|staking|supply)(?: tren| qua| on| via| from| at)? )?" + p));
+  const mentionedLpVenues = lpVenues.filter(v => new RegExp("\\b" + v + "\\b").test(text) && !banned.includes(v));
   const purchaseInfo = purchaseIntent(text, prompt, terms.capital);
   const hasStakeVerb = /\b(?:stake|staking)\b/.test(text) && !denied(text, "stake|staking");
   const buyingJitoTicker = Boolean(
@@ -205,6 +297,15 @@ export function readIntent(prompt: string, locale: "vi" | "en") {
   const supplyApr = supply ? rate(/\bapr\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*%/.exec(text)
     ?? /(\d+(?:[.,]\d+)?)\s*%\s*apr\b/.exec(text)) : undefined;
   const lp = /\b(?:lp|clmm|liquidity|thanh khoan|orca|raydium|meteora)\b/.test(text) && !noLp;
+  const lpPairMatch = lp
+    ? /(?:\b(?:lp|clmm|pool)\b\s+\$?([a-z][a-z0-9_.-]{1,19})\s*\/\s*\$?([a-z][a-z0-9_-]{1,19})\b|(?:^|[\s$])([a-z][a-z0-9_.-]{1,19})\/([a-z][a-z0-9_-]{1,19})(?=$|[\s,.;!?±)])\s+(?:lp|clmm|pool)\b)/i.exec(text)
+    : null;
+  const lpPair = lpPairMatch
+    ? {
+        baseAsset: normalizeAssetSymbol((lpPairMatch[1] ?? lpPairMatch[3]).toUpperCase()),
+        quoteAsset: normalizeAssetSymbol((lpPairMatch[2] ?? lpPairMatch[4]).toUpperCase()),
+      }
+    : undefined;
   const lpApr = lp ? rate(/\b(?:(?:lp|clmm) apr|apr (?:lp|clmm))\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*%/.exec(text)
     ?? /\b(\d+(?:[.,]\d+)?)\s*%\s*(?:(?:lp|clmm) apr|apr (?:lp|clmm))\b/.exec(text)
     ?? (!borrow && !supply ? /\bapr\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*%/.exec(text)
@@ -225,7 +326,8 @@ export function readIntent(prompt: string, locale: "vi" | "en") {
     .map(m => ({ asset: normalizeAssetSymbol(m[2]), pct: Number(m[1].replace(",", ".")) }));
   const stop = /(?:\bsl\b|stop[ -]?loss|cat lo)\s*[:=]?\s*[-−]?(\d+(?:[.,]\d+)?)\s*%/.exec(text);
   const take = /(?:\btp\b|take[ -]?profit|chot loi)\s*[:=]?\s*\+?(\d+(?:[.,]\d+)?)\s*%/.exec(text);
-  return { ...terms, bareCapital, text, noBorrow, noLp, banned, stake, onlyStake, borrow, equal, crashShockPct,
+  return { ...terms, bareCapital, text, noBorrow, noLp, banned, lpVenues: mentionedLpVenues, lpPair, stake, onlyStake, borrow, equal, crashShockPct,
+    ...shockInfo,
     ...purchaseInfo,
     stakePct: stakeShare ? Number(stakeShare[1].replace(",", ".")) : undefined,
     stop: stop ? Number(stop[1].replace(",", ".")) : undefined,

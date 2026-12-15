@@ -841,6 +841,8 @@ export class AgentToolRunner {
     capitalUsd?: number;
     maxLossUsd?: number;
     horizonDays?: number;
+    preferredDex?: "orca" | "raydium" | "meteora";
+    bannedDexes?: ReadonlyArray<"orca" | "raydium" | "meteora">;
   }): Promise<MultiPoolScanEvidence | null> {
     const capitalUsd = Math.max(1, args.capitalUsd ?? 3_000);
     const cgLabel = this.cgProviderLabel();
@@ -857,12 +859,11 @@ export class AgentToolRunner {
     ]);
 
     const allRaw = [...topRes.pools, ...rwaRes.pools];
-    const cleanTop = (topRes.stale ? [] : topRes.pools).filter(
-      (p) =>
-        !(p.suspiciousFlags && p.suspiciousFlags.length > 0) &&
-        p.reserveUsd >= 350_000 &&
-        p.healthScore != null && p.healthScore >= 60,
-    );
+    const isCleanTopPool = (p: SolanaPool) =>
+      !(p.suspiciousFlags && p.suspiciousFlags.length > 0) &&
+      p.reserveUsd >= 350_000 &&
+      p.healthScore != null && p.healthScore >= 60;
+    const cleanTop = (topRes.stale ? [] : topRes.pools).filter(isCleanTopPool);
     const freshRwa = rwaRes.stale ? [] : rwaRes.pools;
     const goldReserves = freshRwa
       .filter(p => isTrustedPoolForBaseSymbol(p, "PAXG") && Number.isFinite(p.reserveUsd))
@@ -879,15 +880,39 @@ export class AgentToolRunner {
 
     cachePools([...cleanTop, ...cleanRwa]);
 
-    const solPool =
-      cleanTop.find((p) => isTrustedPoolForBaseSymbol(p, "SOL") &&
-        p.quoteSymbol.toUpperCase() === "USDC" && verifiedClmm(p, SOL_MINT, USDC_MINT)) ??
-      cleanTop.find(
+    const dexAllowed = (p: SolanaPool) => {
+      const venue = clmmVenue(p.dexId);
+      if (args.preferredDex && venue !== args.preferredDex) return false;
+      if (args.bannedDexes?.length && venue && args.bannedDexes.includes(venue)) return false;
+      return true;
+    };
+    const pickSolPool = (candidates: SolanaPool[]) =>
+      candidates.find(
         (p) =>
           isTrustedPoolForBaseSymbol(p, "SOL") &&
-          USD_PEGGED_SYMBOLS.has(p.quoteSymbol.toUpperCase()),
+          p.quoteSymbol.toUpperCase() === "USDC" &&
+          dexAllowed(p) &&
+          verifiedClmm(p, SOL_MINT, USDC_MINT),
+      ) ??
+      candidates.find(
+        (p) =>
+          isTrustedPoolForBaseSymbol(p, "SOL") &&
+          (args.preferredDex
+            ? p.quoteSymbol.toUpperCase() === "USDC"
+            : USD_PEGGED_SYMBOLS.has(p.quoteSymbol.toUpperCase())) &&
+          dexAllowed(p),
       ) ??
       null;
+
+    let solPool = pickSolPool(cleanTop);
+    if (!solPool && (args.preferredDex || args.bannedDexes?.length)) {
+      const solDirectRes = await fetchSolanaPools("SOL", "top-solana");
+      const cleanDirect = (solDirectRes.stale ? [] : solDirectRes.pools).filter(isCleanTopPool);
+      if (cleanDirect.length > 0) {
+        cachePools(cleanDirect);
+        solPool = pickSolPool(cleanDirect);
+      }
+    }
 
     // Zero-mock guard: when upstream CoinGecko fails on empty cache, never throw
     // TypeError on undefined solPool or invent hardcoded fallback pools.

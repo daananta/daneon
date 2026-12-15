@@ -1,5 +1,5 @@
 import { advice, classify } from "@/lib/harness/advice";
-import { readIntent } from "@/lib/harness/intent";
+import { isLpVenue, readIntent } from "@/lib/harness/intent";
 import { groundPlannerRates, mismatch } from "@/lib/harness/intent-check";
 import { marketAdvice } from "@/lib/harness/market-advice";
 import { readChange, rememberStrategy, reviseStrategy, selectedStrategy } from "@/lib/harness/strategy-context";
@@ -254,7 +254,7 @@ async function planTurn(req: AgentGenUiRequest & { signal?: AbortSignal }): Prom
     if (node.genUiApp.specId?.startsWith("sim_") && !ctx) return replyOnly(advice("reason", terms, undefined, isVi));
     const comment = prompt.replace(/^(?:Chỉnh sửa|Update) \[[^\n]*?\]:\s*/i, "");
     const change = readChange(readIntent(comment, uiLocale));
-    if (target.kind === "execution-step" && change?.kind === "dex" && ctx?.node.id === node.id &&
+    if (target.kind === "execution-step" && change?.kind === "dex" && !change.shock && ctx?.node.id === node.id &&
         ctx.spec.executionSteps?.some(s => s.id === target.stepId && s.action === "lp")) return revise(change);
     if (target.kind === "execution-step" && change) return replyOnly(tr("Chưa thể sửa bước này.", "Cannot edit this step."));
     const pool = ctx?.node.id === node.id ? ctx.evidence.primaryPool : null;
@@ -335,7 +335,9 @@ async function planTurn(req: AgentGenUiRequest & { signal?: AbortSignal }): Prom
   }
   if (terms.invalid || (ctx && !direct && !terms.stake && !terms.buy && !terms.replay &&
       /\b(?:change|switch|reduce|adjust|doi|giam|giu nguyen|thay)\b/.test(terms.text) &&
-      (terms.ltv !== undefined || terms.days !== undefined || terms.band !== undefined || terms.reserve !== undefined))) return ask();
+      (terms.ltv !== undefined || terms.days !== undefined || terms.band !== undefined || terms.reserve !== undefined)) ||
+      (ctx && !direct && !terms.capital && !terms.stake && !terms.buy && !terms.replay && terms.loss === undefined &&
+      (terms.ambiguousShock || terms.shockPct !== undefined))) return ask();
   if (!direct && !terms.capital && (terms.loss !== undefined || terms.banned.length || terms.stake || terms.buy ||
       terms.noBorrow || terms.noLp || terms.borrow || terms.reserve !== undefined)) {
     if (terms.loss) return replyOnly(tr("Mức lỗ ", "The loss budget of ") + "$" + terms.loss +
@@ -629,6 +631,8 @@ async function planTurn(req: AgentGenUiRequest & { signal?: AbortSignal }): Prom
       activePoolAddress: effectivePoolAddr,
       expectedPrimaryMint: refreshTarget?.mint,
       expectedVenue: refreshTarget?.venue,
+      preferredLpDex: terms.loss !== undefined && terms.lpVenues.length === 1 ? terms.lpVenues[0] : undefined,
+      bannedLpDexes: terms.loss !== undefined ? terms.banned.filter(isLpVenue) : undefined,
       signal,
       replayDays: terms.days,
     });

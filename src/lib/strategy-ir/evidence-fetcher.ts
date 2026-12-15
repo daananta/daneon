@@ -44,6 +44,8 @@ export async function fetchEvidenceForStrategyIR(params: {
   activePoolAddress?: string;
   expectedPrimaryMint?: string;
   expectedVenue?: string;
+  preferredLpDex?: "orca" | "raydium" | "meteora";
+  bannedLpDexes?: ReadonlyArray<"orca" | "raydium" | "meteora">;
   replayDays?: number;
   resolvedBoardPools: SolanaPool[];
   signal?: AbortSignal;
@@ -100,13 +102,27 @@ export async function fetchEvidenceForStrategyIR(params: {
     const isToken = ir.capital.denomination === "token" && !isStableAsset(capSymUpper);
     const estUsd = isToken ? ir.capital.amount * (capPoolHint?.priceUsd ?? 0)
       : ir.capital.amount * (ir.capital.denomination === "token" ? stableMark(capSymUpper, runner.evidence.pools).usd : 1);
-    const scan = estUsd > 0 ? await runner.scanMultiPoolStrategies({ capitalUsd: estUsd }) : null;
+    const effectivePreferredDex =
+      params.preferredLpDex ?? (params.expectedVenue ? clmmVenue(params.expectedVenue) ?? undefined : undefined);
+    const scan =
+      estUsd > 0
+        ? await runner.scanMultiPoolStrategies({
+            capitalUsd: estUsd,
+            preferredDex: effectivePreferredDex,
+            bannedDexes: params.bannedLpDexes,
+          })
+        : null;
     if (scan?.primaryCrypto.pool) {
       const p = scan.primaryCrypto.pool;
       runner.evidence.primaryPool = p;
       seedPool(p);
       if (scan.goldRwa?.pool) seedPool(scan.goldRwa.pool);
       return p;
+    }
+    if (effectivePreferredDex || params.bannedLpDexes?.length) {
+      throw new MissingMarketEvidence(
+        effectivePreferredDex ? `SOL/USDC (${effectivePreferredDex})` : "SOL/USDC",
+      );
     }
   }
 

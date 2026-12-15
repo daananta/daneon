@@ -1,6 +1,6 @@
 import type { StrategyIR } from "@/lib/strategy-ir/schema";
 import { sameOnChainAsset } from "@/lib/strategy-ir/assets";
-import { denied, protocols, type Intent } from "./intent";
+import { denied, isLpVenue, protocols, type Intent } from "./intent";
 
 /** A translator can choose structure, but only explicit prompt terms can override market/model rates. */
 export function groundPlannerRates(t: Intent, ir: StrategyIR): StrategyIR {
@@ -76,11 +76,18 @@ export function mismatch(t: Intent, ir: StrategyIR): string | undefined {
   if (loans.some(l => (l.loopIterations ?? 1) > 1) && !/\b(?:loop|lap|vong)\b/.test(t.text)) return "loop";
   if (t.noLp && lps.length || t.banned.some(p => used.has(p))) return "protocol";
   if (t.stake && !stakes.length || t.onlyStake && ir.legs.some(l => l.kind !== "stake")) return "stake";
+  const lossBudgetSingleLpVenue =
+    t.loss !== undefined && ir.maxLossUsd === t.loss && ir.legs.length === 0 && t.lpVenues.length === 1
+      ? t.lpVenues[0]
+      : undefined;
   for (const protocol of protocols) {
     if (new RegExp("\\b" + protocol + "\\b").test(t.text) && !t.banned.includes(protocol) &&
       !used.has(protocol) && !(t.buy && t.target?.toLowerCase() === protocol) &&
-      !(t.replay && lps[0]?.dex === "model")) return "protocol";
+      !(t.replay && lps[0]?.dex === "model") &&
+      !(lossBudgetSingleLpVenue && isLpVenue(protocol) && lossBudgetSingleLpVenue === protocol)) return "protocol";
   }
+  if (t.loss !== undefined && ir.maxLossUsd === t.loss && ir.legs.length === 0 && t.lpPair &&
+      (!sameOnChainAsset(t.lpPair.baseAsset, "SOL") || !sameOnChainAsset(t.lpPair.quoteAsset, "USDC"))) return "asset";
   if (t.ltv !== undefined && (!loans.length || loans.some(l => l.ltvPct !== t.ltv))) return "ltv";
   if (t.band !== undefined && (!lps.length || lps.some(l => l.lowerPct !== t.band || l.upperPct !== t.band))) return "range";
   if (t.days !== undefined && t.days !== ir.horizonDays) return "horizon";

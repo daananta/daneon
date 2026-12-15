@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { buildGenUiMarketContext, evaluateGenUiApp, type GenUiAppSpec } from "@/lib/genui-engine";
+import { buildGenUiMarketContext, evaluateGenUiApp, formatGenUiValue, type GenUiAppSpec } from "@/lib/genui-engine";
 import { selectedSimulation } from "@/lib/genui/planner-context";
 import type { AgentGenUiRequest } from "@/lib/genui/types";
 import { globalSingleton } from "@/lib/server-state";
+import { sameOnChainAsset } from "@/lib/strategy-ir/assets";
 import { compileStrategyIR } from "@/lib/strategy-ir/compiler";
 import { mergePreservedGenUiValues } from "@/lib/strategy-ir/graph-builder";
 import { preservePresentation, reconstructEvidenceFromSpec } from "@/lib/strategy-ir/recompile";
@@ -43,23 +44,34 @@ export function selectedStrategy(req: AgentGenUiRequest, session: HarnessSession
 }
 export type ActiveStrategy = NonNullable<ReturnType<typeof selectedStrategy>>;
 
-export type Change = { kind: "ltv" | "reserve" | "range" | "days" | "capital"; value: number } |
-  { kind: "dex"; venue: "orca" | "raydium" | "meteora" } | { kind: "undo" };
+export type ShockEdit = { value: number; asset?: string };
+export type Change =
+  | { kind: "ltv" | "reserve" | "range" | "days" | "capital"; value: number; shock?: ShockEdit }
+  | { kind: "dex"; venue: "orca" | "raydium" | "meteora"; shock?: ShockEdit }
+  | { kind: "shock"; shock: ShockEdit }
+  | { kind: "undo" };
 
 export function readChange(t: Intent): Change | null {
   const text = t.text;
   if (/^(?:undo|revert|go back|restore (?:the )?previous|quay lai|khoi phuc|hoan tac)\b/.test(text)) return { kind: "undo" };
-  const edit = /\b(?:doi|chuyen|sua|thay|giam|tang|ha|giu nguyen|dat|set|change|lower|reduce|raise|increase|switch|replace|use|keep|cut|adjust)\b/.test(text);
+  if (t.ambiguousShock) return null;
+  const shock: ShockEdit | undefined =
+    t.shockPct !== undefined ? { value: t.shockPct, asset: t.shockAsset } : undefined;
+  const edit = /\b(?:doi|chuyen|sua|thay|giam|tang|ha|giu nguyen|dat|set|change|lower|reduce|raise|increase|switch|replace|use|keep|cut|adjust|chinh|reset|shock|s[ou]c)\b/.test(text);
   const dex = text.match(/\b(?:orca|raydium|meteora)\b/g)?.at(-1);
-  if ([t.reserve, t.ltv, t.days, t.band, dex, t.capital].filter(x => x !== undefined).length > 1) return null;
-  if (t.reserve !== undefined && !t.capital && !t.stake && !t.buy && !t.borrow && !t.loss) return { kind: "reserve", value: t.reserve };
+  const structuralCount = [t.reserve, t.ltv, t.days, t.band, dex, t.capital].filter(x => x !== undefined).length;
+  if (structuralCount > 1) return null;
+  if (t.reserve !== undefined && !t.capital && !t.stake && !t.buy && !t.borrow && !t.loss) {
+    return { kind: "reserve", value: t.reserve, ...(shock ? { shock } : {}) };
+  }
   if (!edit || t.stake || t.buy || t.replay || t.loss !== undefined) return null;
-  if (t.ltv !== undefined && !t.capital && !t.band && !t.days && !dex) return { kind: "ltv", value: t.ltv };
-  if (t.band !== undefined && !t.capital && !t.ltv && !dex) return { kind: "range", value: t.band };
+  if (t.ltv !== undefined && !t.capital && !t.band && !t.days && !dex) return { kind: "ltv", value: t.ltv, ...(shock ? { shock } : {}) };
+  if (t.band !== undefined && !t.capital && !t.ltv && !dex) return { kind: "range", value: t.band, ...(shock ? { shock } : {}) };
   if (dex && !t.capital && !t.ltv && !t.band && !t.days && !t.noLp && !t.banned.some(x => x === dex)
-      && (dex === "orca" || dex === "meteora" || dex === "raydium")) return { kind: "dex", venue: dex };
-  if (t.days && !t.capital && !t.ltv) return { kind: "days", value: t.days };
-  if (t.capital && /\b(?:capital|principal|von)\b/.test(text) && !t.borrow) return { kind: "capital", value: t.capital.amount };
+      && (dex === "orca" || dex === "meteora" || dex === "raydium")) return { kind: "dex", venue: dex, ...(shock ? { shock } : {}) };
+  if (t.days && !t.capital && !t.ltv) return { kind: "days", value: t.days, ...(shock ? { shock } : {}) };
+  if (t.capital && /\b(?:capital|principal|von)\b/.test(text) && !t.borrow) return { kind: "capital", value: t.capital.amount, ...(shock ? { shock } : {}) };
+  if (shock && structuralCount === 0 && !t.borrow && !t.noBorrow && !t.noLp && !t.banned.length) return { kind: "shock", shock };
   return null;
 }
 
@@ -146,10 +158,24 @@ export function reviseStrategy(ctx: ActiveStrategy, change: Change, t: Intent, s
       (t.noBorrow && ctx.ir.leverageAllowed) || t.noLp || t.banned.length) return unclear();
   const ir = materialize(ctx);
   if (!ir) return unclear();
+  const shockEdit = change.shock;
   const loans = ir.legs.filter(l => l.kind === "borrow");
   const lps = ir.legs.filter(l => l.kind === "clmm-lp");
   const allowed = new Set<string>();
-  let detail: string;
+  let detail = "";
+  if (shockEdit) {
+    const shockSlider = ctx.spec.inputs.find(i => i.key === "shockPct");
+    if (!shockSlider || !ctx.spec.evaluatedSpotSymbol) return unclear();
+    if (shockEdit.asset && !sameOnChainAsset(shockEdit.asset, ctx.spec.evaluatedSpotSymbol)) return unclear();
+    if (!Number.isInteger(shockEdit.value) || shockEdit.value < -90 || shockEdit.value > 300) return unclear();
+    if (shockEdit.value < ir.shockRange.minPct || shockEdit.value > ir.shockRange.maxPct) {
+      ir.shockRange = {
+        minPct: Math.min(ir.shockRange.minPct, Math.min(shockEdit.value, -10)),
+        maxPct: Math.max(ir.shockRange.maxPct, Math.max(shockEdit.value, 10)),
+      };
+    }
+    allowed.add("shockPct");
+  }
   if (change.kind === "ltv") {
     if (loans.length !== 1 || change.value <= 0) return unclear();
     detail = "LTV " + loans[0].ltvPct + "% → " + change.value + "%";
@@ -178,7 +204,7 @@ export function reviseStrategy(ctx: ActiveStrategy, change: Change, t: Intent, s
     ir.horizonDays = change.value;
     allowed.add("horizonDays");
     detail = change.value + (locale === "vi" ? " ngày" : " days");
-  } else {
+  } else if (change.kind === "capital") {
     if (t.capital?.symbol !== ir.capital.symbol) return unclear();
     ir.capital.amount = change.value;
     allowed.add(ctx.values.capitalQty ? "capitalQty" : "capitalUsd");
@@ -189,6 +215,11 @@ export function reviseStrategy(ctx: ActiveStrategy, change: Change, t: Intent, s
   const compiled = compileStrategyIR(valid, ctx.evidence, { targetLocale: locale });
   const spec = preservePresentation(compiled.spec, ctx.spec);
   const values = mergePreservedGenUiValues(spec);
+  if (shockEdit) {
+    const nextShockSlider = spec.inputs.find(i => i.key === "shockPct");
+    if (!nextShockSlider || shockEdit.value < nextShockSlider.min || shockEdit.value > nextShockSlider.max) return unclear();
+    values.shockPct = shockEdit.value;
+  }
   if (change.kind === "dex") {
     const matched = spec.executionSteps?.some(step => step.action === "lp" && step.protocol === change.venue && step.poolAddress);
     const pinned = lps[0].poolAprPct !== undefined;
@@ -205,7 +236,26 @@ export function reviseStrategy(ctx: ActiveStrategy, change: Change, t: Intent, s
     if (k === "shockPct") values[k] = value;
     if (values[k] !== value) return unclear();
   }
-  if ("value" in change && change.kind !== "reserve" && ![...allowed].some(k => values[k] === change.value)) return unclear();
+  if ("value" in change && change.kind !== "reserve") {
+    const nonShockAllowed = [...allowed].filter(k => k !== "shockPct");
+    if (!nonShockAllowed.some(k => values[k] === change.value)) return unclear();
+  }
+  if (shockEdit && values.shockPct !== shockEdit.value) return unclear();
+  if (shockEdit) {
+    const shockEval = evaluateGenUiApp(spec, values, buildGenUiMarketContext(ctx.evidence.primaryPool));
+    if (shockEval.formulaErrors.length) return unclear();
+    const sym = spec.evaluatedSpotSymbol ?? ctx.spec.evaluatedSpotSymbol ?? "SOL";
+    const signPct = (shockEdit.value > 0 ? "+" : "") + shockEdit.value + "%";
+    const { netEquityUsd, netPnlUsd } = shockEval.scope;
+    const hfs = loans.map(l => shockEval.scope[l.id + "_hf"]).filter(Number.isFinite);
+    const metrics = Number.isFinite(netEquityUsd) && Number.isFinite(netPnlUsd)
+      ? " (" + (locale === "vi" ? "Vốn ròng " : "Equity ") + formatGenUiValue(netEquityUsd, "usd") +
+        " · PnL " + formatGenUiValue(netPnlUsd, "usd_signed") +
+        (hfs.length ? " · HF " + Math.min(...hfs).toFixed(2) : "") + ")"
+      : "";
+    const shockDetail = sym + " " + signPct + metrics;
+    detail = detail ? detail + " · " + shockDetail : shockDetail;
+  }
   const result = apply(spec, values, compiled.title, detail + ". " + compiled.replySummary);
   if (result.node) rememberStrategy(session, spec, { id: ctx.id, values: ctx.values }, ctx.at);
   return result;
